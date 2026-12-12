@@ -1,0 +1,43 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import type { Api } from './types'
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args)
+  } catch (e) {
+    throw new Error(typeof e === 'string' ? e : e instanceof Error ? e.message : 'Something went wrong.')
+  }
+}
+
+export const tauriApi: Api = {
+  mode: 'desktop',
+  keyStatus: () => call('key_status'),
+  saveKey: (key) => call('save_key', { key }),
+  resetKey: () => call('reset_key'),
+  listModels: () => call('list_models'),
+  getSettings: () => call('get_settings'),
+  dataDir: () => call('data_dir'),
+  listChats: () => call('list_chats'),
+  createChat: (model, effort) => call('create_chat', { model, effort }),
+  getChat: (chatId) => call('get_chat', { chatId }),
+  deleteChat: (chatId) => call('delete_chat', { chatId }),
+  setChatOptions: (chatId, model, effort) => call('set_chat_options', { chatId, model, effort }),
+  addFile: (chatId, f) => call('add_file', { chatId, name: f.name, mime: f.mime, dataB64: f.dataB64 }),
+  removeFile: (chatId, fileId) => call('remove_file', { chatId, fileId }),
+  searchChats: (query) => call('search_chats', { query }),
+  listMemory: () => call('list_memory'),
+  addMemory: (text) => call('add_memory', { text }),
+  deleteMemory: (id) => call('delete_memory', { id }),
+  stopGeneration: (chatId) => call('stop_generation', { chatId }),
+  async sendMessage(chatId, text, onDelta) {
+    const unlisten = await listen<{ chatId: string; delta: string }>('chat-delta', (e) => {
+      if (e.payload.chatId === chatId) onDelta(e.payload.delta)
+    })
+    try {
+      return await call('send_message', { chatId, text })
+    } finally {
+      unlisten()
+    }
+  },
+}

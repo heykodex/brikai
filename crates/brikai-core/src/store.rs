@@ -1,0 +1,298 @@
+use crate::error::{Error, Result};
+use crate::files::{self, Content};
+use crate::types::*;
+use base64::Engine as _;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Everything Brik AI remembers lives in one folder on this computer. Nothing here is ever uploaded.
+#[derive(Debug, Clone)]
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        fs::create_dir_all(root.join("chats"))?;
+        Ok(Store { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn write_atomic(path: &Path, data: &[u8], private: bool) -> Result<()> {
+        let tmp = path.with_extension("tmp");
+        {
+            let mut opts = OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            if private {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let _ = private;
+            let mut f = opts.open(&tmp)?;
+            f.write_all(data)?;
+            f.sync_all()?;
+        }
+        fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    // ---- API key -------------------------------------------------------------------------------------------------
+
+    fn key_path(&self) -> PathBuf {
+        self.root.join("api_key")
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.key_path().is_file()
+    }
+
+    pub fn load_key(&self) -> Result<Option<String>> {
+        match fs::read_to_string(self.key_path()) {
+            Ok(s) => Ok(Some(s.trim().to_string()).filter(|s| !s.is_empty())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Stored as a file readable only by the current user (mode 0600 on macOS and Linux).
+    pub fn save_key(&self, key: &str) -> Result<()> {
+        let key = key.trim();
+        if key.is_empty() || key.len() > 512 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(Error::Invalid("That doesn't look like an API key.".into()));
+        }
+        Self::write_atomic(&self.key_path(), key.as_bytes(), true)
+    }
+
+    /// Overwrites the key file before deleting it, then removes it.
+    pub fn reset_key(&self) -> Result<()> {
+        let path = self.key_path();
+        if let Ok(meta) = fs::metadata(&path) {
+            let _ = Self::write_atomic(&path, &vec![b'0'; meta.len() as usize], true);
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    // ---- settings ------------------------------------------------------------------------------------------------
+
+    pub fn load_settings(&self) -> Settings {
+        fs::read(self.root.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, s: &Settings) -> Result<()> {
+        Self::write_atomic(&self.root.join("settings.json"), &serde_json::to_vec_pretty(s)?, false)
+    }
+
+    // ---- chats ---------------------------------------------------------------------------------------------------
+
+    fn chat_path(&self, id: &str) -> Result<PathBuf> {
+        if !valid_id(id) {
+            return Err(Error::NotFound);
+        }
+        Ok(self.root.join("chats").join(format!("{id}.json")))
+    }
+
+    pub fn create_chat(&self, model: &str, effort: Effort) -> Result<Chat> {
+        let now = now_ms();
+        let chat = Chat {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: DEFAULT_TITLE.to_string(),
+            created: now,
+            updated: now,
+            model: model.to_string(),
+            effort,
+            messages: vec![],
+            files: vec![],
+        };
+        self.save_chat(&chat)?;
+        Ok(chat)
+    }
+
+    pub fn save_chat(&self, chat: &Chat) -> Result<()> {
+        Self::write_atomic(&self.chat_path(&chat.id)?, &serde_json::to_vec(chat)?, false)
+    }
+
+    pub fn load_chat(&self, id: &str) -> Result<Chat> {
+        match fs::read(self.chat_path(id)?) {
+            Ok(b) => Ok(serde_json::from_slice(&b)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::NotFound),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn delete_chat(&self, id: &str) -> Result<()> {
+        match fs::remove_file(self.chat_path(id)?) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn rename_chat(&self, id: &str, title: &str) -> Result<Chat> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(Error::Invalid("A chat needs a title.".into()));
+        }
+        let mut chat = self.load_chat(id)?;
+        chat.title = title.chars().take(80).collect();
+        self.save_chat(&chat)?;
+        Ok(chat)
+    }
+
+    fn all_chats(&self) -> Vec<Chat> {
+        let Ok(rd) = fs::read_dir(self.root.join("chats")) else { return vec![] };
+        rd.filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .filter_map(|e| fs::read(e.path()).ok())
+            .filter_map(|b| serde_json::from_slice::<Chat>(&b).ok())
+            .collect()
+    }
+
+    /// Newest first. Chats that fail to parse are skipped so one damaged file never hides the rest.
+    pub fn list_chats(&self) -> Vec<ChatSummary> {
+        let mut v: Vec<ChatSummary> =
+            self.all_chats().into_iter().map(|c| ChatSummary { id: c.id, title: c.title, updated: c.updated }).collect();
+        v.sort_by(|a, b| b.updated.cmp(&a.updated));
+        v
+    }
+
+    pub fn set_chat_options(&self, id: &str, model: &str, effort: Effort) -> Result<Chat> {
+        let mut chat = self.load_chat(id)?;
+        chat.model = model.to_string();
+        chat.effort = effort;
+        self.save_chat(&chat)?;
+        let mut s = self.load_settings();
+        s.model = Some(model.to_string());
+        s.effort = effort;
+        self.save_settings(&s)?;
+        Ok(chat)
+    }
+
+    pub fn search(&self, query: &str) -> Vec<SearchHit> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return vec![];
+        }
+        let mut hits: Vec<SearchHit> = vec![];
+        for chat in self.all_chats() {
+            let in_title = chat.title.to_lowercase().contains(&q);
+            let found = chat.messages.iter().find(|m| !m.error && m.text.to_lowercase().contains(&q));
+            if !in_title && found.is_none() {
+                continue;
+            }
+            let snippet = found.map(|m| snippet(&m.text, &q)).unwrap_or_default();
+            hits.push(SearchHit { chat_id: chat.id, title: chat.title, snippet, updated: chat.updated });
+        }
+        hits.sort_by(|a, b| b.updated.cmp(&a.updated));
+        hits.truncate(50);
+        hits
+    }
+
+    // ---- context files -------------------------------------------------------------------------------------------
+
+    pub fn add_file(&self, chat_id: &str, name: &str, mime: &str, bytes: &[u8]) -> Result<Chat> {
+        let name = files::clean_name(name);
+        let (mime, content) = files::classify(&name, mime, bytes)?;
+        let mut chat = self.load_chat(chat_id)?;
+        let total: u64 = chat.files.iter().map(|f| f.size).sum::<u64>() + bytes.len() as u64;
+        if total > files::MAX_CHAT_FILE_BYTES {
+            return Err(Error::Invalid(format!(
+                "A chat can hold up to {} MB of files. Remove one first.",
+                files::MAX_CHAT_FILE_BYTES / 1024 / 1024
+            )));
+        }
+        let (text, data_b64) = match content {
+            Content::Text(t) => (Some(t), None),
+            Content::Binary => (None, Some(base64::engine::general_purpose::STANDARD.encode(bytes))),
+        };
+        chat.files.push(ContextFile { id: uuid::Uuid::new_v4().to_string(), name, mime, size: bytes.len() as u64, text, data_b64 });
+        chat.updated = now_ms();
+        self.save_chat(&chat)?;
+        Ok(chat)
+    }
+
+    pub fn remove_file(&self, chat_id: &str, file_id: &str) -> Result<Chat> {
+        let mut chat = self.load_chat(chat_id)?;
+        chat.files.retain(|f| f.id != file_id);
+        self.save_chat(&chat)?;
+        Ok(chat)
+    }
+
+    // ---- memory --------------------------------------------------------------------------------------------------
+
+    fn memory_path(&self) -> PathBuf {
+        self.root.join("memory.json")
+    }
+
+    pub fn list_memory(&self) -> Vec<MemoryItem> {
+        fs::read(self.memory_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn save_memory(&self, items: &[MemoryItem]) -> Result<()> {
+        Self::write_atomic(&self.memory_path(), &serde_json::to_vec_pretty(items)?, false)
+    }
+
+    pub fn add_memory(&self, text: &str) -> Result<Vec<MemoryItem>> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Error::Invalid("Write something to remember.".into()));
+        }
+        let mut items = self.list_memory();
+        if items.iter().any(|m| m.text == text) {
+            return Ok(items);
+        }
+        if items.len() >= 200 {
+            return Err(Error::Invalid("Memory is full. Delete something first.".into()));
+        }
+        items.push(MemoryItem { id: uuid::Uuid::new_v4().to_string(), text: text.chars().take(500).collect(), created: now_ms() });
+        self.save_memory(&items)?;
+        Ok(items)
+    }
+
+    pub fn delete_memory(&self, id: &str) -> Result<Vec<MemoryItem>> {
+        let mut items = self.list_memory();
+        items.retain(|m| m.id != id);
+        self.save_memory(&items)?;
+        Ok(items)
+    }
+}
+
+fn snippet(text: &str, q_lower: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let lower: Vec<char> = text.to_lowercase().chars().collect();
+    let needle: Vec<char> = q_lower.chars().collect();
+    // Lowercasing can change length for rare characters; fall back to the start of the text then.
+    let pos = if lower.len() == chars.len() {
+        (0..lower.len().saturating_sub(needle.len() - 1)).find(|&i| lower[i..i + needle.len()] == needle[..])
+    } else {
+        None
+    };
+    let start = pos.unwrap_or(0).saturating_sub(30);
+    let end = (start + 110).min(chars.len());
+    let mut s: String = chars[start..end].iter().collect::<String>().replace('\n', " ");
+    if start > 0 {
+        s.insert(0, '…');
+    }
+    if end < chars.len() {
+        s.push('…');
+    }
+    s
+}

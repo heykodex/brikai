@@ -1,0 +1,123 @@
+import { BookmarkPlus, X } from 'lucide-react'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
+import type { ChatView, Effort, ModelInfo } from '../api/types'
+import Composer from '../components/Composer'
+import Markdown from '../components/Markdown'
+
+export interface Notice { kind: 'error' | 'info'; text: string }
+
+interface Props {
+  chat: ChatView | null
+  pending: string | null
+  streaming: string | null
+  models: ModelInfo[]
+  model: string
+  effort: Effort
+  notice: Notice | null
+  onDismissNotice: () => void
+  onSend: (text: string) => void
+  onStop: () => void
+  onAttach: (files: File[]) => void
+  onRemoveFile: (id: string) => void
+  onModel: (m: string) => void
+  onEffort: (e: Effort) => void
+  onRemember: (text: string) => void
+}
+
+export default function ChatPanel(p: Props) {
+  const end = useRef<HTMLDivElement>(null)
+  const [dragging, setDragging] = useState(false)
+  const sending = p.streaming !== null
+  const messages = p.chat?.messages ?? []
+
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [messages.length, p.streaming, p.pending])
+
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault()
+    setDragging(false)
+    if (e.dataTransfer.files.length) p.onAttach([...e.dataTransfer.files])
+  }
+  const empty = messages.length === 0 && !p.pending
+
+  return (
+    <section
+      aria-label="Chat"
+      className="relative flex min-w-0 flex-1 flex-col"
+      onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false) }}
+      onDrop={onDrop}
+    >
+      <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-line px-5">
+        <h1 className="truncate text-sm font-semibold">{p.chat?.title ?? 'New chat'}</h1>
+        <div role="group" aria-label="Mode" className="flex shrink-0 rounded-md border border-line p-0.5 text-xs">
+          <button type="button" aria-pressed="true" className="rounded bg-paper px-3 py-1 font-semibold text-ink">Chat</button>
+          <button type="button" disabled title="Work mode is coming later" className="rounded px-3 py-1 text-neutral-600">Work</button>
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-5 py-6">
+          {empty ? (
+            <div className="m-auto py-16 text-left">
+              <h2 className="display text-5xl">What are we building?</h2>
+              <p className="mt-4 max-w-md leading-relaxed text-mute">Describe a feature or paste a bug. Add scripts with the paperclip so Brik can read them, and pick a model below.</p>
+            </div>
+          ) : (
+            <ol className="space-y-6">
+              {messages.map((m) => (
+                <li key={m.id} className="group">
+                  {m.role === 'user' ? (
+                    <div className="flex items-start justify-end gap-2">
+                      <button type="button" onClick={() => p.onRemember(m.text)} aria-label="Remember this" title="Remember this" className="mt-2 hidden rounded p-1 text-mute hover:text-paper focus:block group-hover:block">
+                        <BookmarkPlus size={13} />
+                      </button>
+                      <p className="max-w-[85%] whitespace-pre-wrap rounded-md bg-surface px-3 py-2 text-[14px] leading-relaxed [overflow-wrap:anywhere]">{m.text}</p>
+                    </div>
+                  ) : m.error ? (
+                    <p role="alert" className="border-l-2 border-neutral-500 pl-3 text-sm leading-relaxed text-neutral-300 [overflow-wrap:anywhere]">{m.text}</p>
+                  ) : (
+                    <Markdown text={m.text} />
+                  )}
+                </li>
+              ))}
+              {p.pending && (
+                <li className="flex justify-end"><p className="max-w-[85%] whitespace-pre-wrap rounded-md bg-surface px-3 py-2 text-[14px] leading-relaxed [overflow-wrap:anywhere]">{p.pending}</p></li>
+              )}
+              {sending && (
+                <li aria-live="polite" aria-label="Brik is replying">
+                  {p.streaming ? <Markdown text={p.streaming} /> : null}
+                  <span aria-hidden className="slot text-paper" />
+                </li>
+              )}
+            </ol>
+          )}
+          <div ref={end} />
+        </div>
+      </div>
+
+      <div className="mx-auto w-full max-w-3xl px-5 pb-4">
+        {p.notice && (
+          <div role={p.notice.kind === 'error' ? 'alert' : 'status'} className="mb-2 flex items-start justify-between gap-3 rounded-md border border-neutral-700 px-3 py-2 text-xs text-neutral-300">
+            <span className="[overflow-wrap:anywhere]">{p.notice.text}</span>
+            <button type="button" onClick={p.onDismissNotice} aria-label="Dismiss" className="shrink-0 text-mute hover:text-paper"><X size={13} /></button>
+          </div>
+        )}
+        <Composer
+          files={p.chat?.files ?? []}
+          models={p.models}
+          model={p.model}
+          effort={p.effort}
+          sending={sending}
+          onSend={p.onSend}
+          onStop={p.onStop}
+          onAttach={p.onAttach}
+          onRemoveFile={p.onRemoveFile}
+          onModel={p.onModel}
+          onEffort={p.onEffort}
+        />
+      </div>
+
+      {dragging && <div aria-hidden className="pointer-events-none absolute inset-2 grid place-items-center rounded-md border border-dashed border-neutral-500 bg-black/80 text-sm">Drop files to add them to this chat</div>}
+    </section>
+  )
+}

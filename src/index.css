@@ -1,0 +1,41 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+  --color-ink: #000000;
+  --color-paper: #ffffff;
+  --color-mute: #a3a3a3;
+  --color-surface: #171717;
+  --color-line: #262626;
+}
+
+@layer base {
+  html, body, #root { height: 100%; background: var(--color-ink); }
+  body { color: var(--color-paper); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; overflow: hidden; }
+  :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  ::selection { background: #fff; color: #000; }
+  button:not(:disabled) { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  * { scrollbar-width: thin; scrollbar-color: #333 transparent; }
+}
+
+@utility display { font-weight: 650; letter-spacing: -0.045em; line-height: 0.95; text-wrap: balance; }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; height: 2.75rem; padding-inline: 1.25rem; border-radius: 6px; font-weight: 550; font-size: .9375rem; transition: background-color .18s, border-color .18s, color .18s, opacity .18s; }
+.btn-solid { background: #fff; color: #000; }
+.btn-solid:hover:not(:disabled) { background: #d4d4d4; }
+.btn-solid:disabled { opacity: .4; }
+.btn-ghost { border: 1px solid #3a3a3a; }
+.btn-ghost:hover:not(:disabled) { border-color: #fff; }
+
+/* The caret borrows its proportions from the slot cut into the logo. */
+.slot { display: inline-block; width: .17em; height: .8em; margin-left: .12em; vertical-align: -.1em; border-radius: .04em; background: currentColor; animation: blink 1.15s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+.fade-in { animation: fade .25s ease both; }
+@keyframes fade { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
