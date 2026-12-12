@@ -31,6 +31,40 @@ Everything is stored in the app's data folder on your computer, for example `~/.
 
 Your messages and attached files go to Google when you chat. Google's terms for the Gemini API apply to them.
 
+## Roblox Studio connection (Brik Connector)
+
+Brik Connector is a small Studio plugin that links Roblox Studio to this app. It is a connector only: it shows status and asks for permission. You still prompt from the app, and the plugin has no prompt box. Direct script editing (Brik Studio) comes later.
+
+**Install**
+
+1. Copy `plugin/dist/BrikConnector.plugin.lua` into Studio's Plugins folder (Plugins tab, then Plugins Folder).
+2. Restart Studio, open **Brik Connector** from the Plugins tab, and click **Connect**.
+3. When Studio asks to allow HTTP requests to `localhost`, allow it.
+4. Brik AI shows a four-digit code and the place name. Check that Studio shows the same code, then approve.
+
+**What you see**
+
+- In Studio: an **Agent** card (agent, model, state, file being edited, files edited so far) and a separate **Connection** card (status, connection type, connected app, connection ID, time elapsed, latency, place, plugin version).
+- In the app: **Roblox Studio** in the sidebar shows the state and opens the connection details, where you can disconnect.
+- Permission requests appear in both places at once. Either one can answer, and the first answer wins.
+
+**Security**
+
+- The app listens on `127.0.0.1` only (ports 38917 to 38926), never on the network.
+- It rejects any request that carries an `Origin` header (so web pages can't use it) or an unexpected `Host` header.
+- Pairing needs you to approve a matching code in the app. Studio never starts pairing by itself after the first time, and only reconnects if it was paired before.
+- Sessions are held in memory. If you quit Brik AI, click Connect in Studio again.
+- Only one Studio is connected at a time. A newly approved one replaces the old one.
+
+**Build and test the plugin**
+
+```sh
+python3 plugin/build.py            # rebuild plugin/dist/BrikConnector.plugin.lua from plugin/src
+python3 plugin/build.py --check    # fail if the bundle is out of date
+luau plugin/tests/run.luau         # plugin tests (needs the Luau command-line tools)
+cargo test -p brikai-bridge        # the app side of the connection
+```
+
 ## Develop
 
 Requirements: Node 20.19 or newer, Rust stable, and the [Tauri system dependencies](https://tauri.app/start/prerequisites/) (on Linux: webkit2gtk 4.1 and GTK 3).
@@ -45,6 +79,7 @@ Tests:
 
 ```sh
 cargo test -p brikai-core   # storage, key handling, Gemini client, chat flow (mock server)
+cargo test -p brikai-bridge # Studio connection: pairing, permissions, status, security checks
 npm test                    # interface tests
 ```
 
@@ -54,6 +89,8 @@ npm test                    # interface tests
 
 ```
 crates/brikai-core/   storage, Gemini client, chat engine (all logic and tests)
+crates/brikai-bridge/ local server the Studio plugin talks to (pairing, status, permissions)
+plugin/               Brik Connector for Roblox Studio (Luau source, tests, bundled plugin)
 src-tauri/            thin Tauri shell: commands that call brikai-core
 src/                  React interface (api/ has the desktop and preview backends)
 ```
@@ -62,4 +99,8 @@ src/                  React interface (api/ has the desktop and preview backends
 
 - The model list comes from Google, filtered to Gemini chat models. If a model in the list rejects requests, pick another.
 - The Tauri shell and the full desktop build are compiled in CI (Linux, Windows, macOS). They were not compiled or launched in the environment where this code was written, so expect to fix small things on first run.
+- **Brik Connector has never run in real Roblox Studio.** The bridge is tested over real HTTP and the plugin's logic is tested with a fake Roblox environment, but the interface (fonts, layout), the dock widget and the localhost permission prompt are unverified. Expect small fixes on first run.
+- The agent card shows the agent, model and state from the app. File edit counts stay at zero until Brik Studio can edit scripts.
+- The web app kind is reserved in the protocol. Only the desktop app is implemented.
+- CI downloads the latest Luau release for the plugin tests, so a Luau update could break them until the plugin is adjusted.
 - No installers are signed or published for the time being.

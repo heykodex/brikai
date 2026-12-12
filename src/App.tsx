@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { defaultApi } from './api'
+import { useBridge } from './bridge'
 import type { Api, ChatSummary, ChatView, Effort, MemoryItem, ModelInfo } from './api/types'
+import { ConnectionDialog, PairingDialog, PermissionDialog } from './components/StudioDialogs'
 import ContextPanel from './components/ContextPanel'
 import SettingsDialog from './components/SettingsDialog'
 import Sidebar, { type View } from './components/Sidebar'
@@ -24,6 +26,8 @@ export default function App({ api: given }: { api?: Api }) {
   const [streaming, setStreaming] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [studioOpen, setStudioOpen] = useState(false)
+  const studio = useBridge(api, phase === 'main')
 
   const refreshChats = useCallback(async () => setChats(await api.listChats()), [api])
   const fail = (e: unknown) => setNotice({ kind: 'error', text: errorText(e) })
@@ -143,7 +147,7 @@ export default function App({ api: given }: { api?: Api }) {
 
   return (
     <div className="flex h-full">
-      <Sidebar chats={chats} activeId={chat?.id ?? null} view={view} onNew={newChat} onOpen={openChat} onDelete={deleteChat} onNav={setView} onSettings={() => setSettingsOpen(true)} />
+      <Sidebar chats={chats} activeId={chat?.id ?? null} view={view} onNew={newChat} onOpen={openChat} onDelete={deleteChat} onNav={setView} onSettings={() => setSettingsOpen(true)} studio={studio} onStudioStatus={() => setStudioOpen(true)} />
       {view === 'chat' && (
         <>
           <ChatPanel
@@ -175,6 +179,9 @@ export default function App({ api: given }: { api?: Api }) {
         />
       )}
       {view === 'studio' && <StudioView />}
+      {studioOpen && <ConnectionDialog api={api} snap={studio} onClose={() => setStudioOpen(false)} />}
+      {studio?.pairing && <PairingDialog api={api} snap={studio} />}
+      {studio?.permission && <PermissionDialog api={api} snap={studio} />}
       {settingsOpen && <SettingsDialog api={api} onClose={() => setSettingsOpen(false)} onReset={resetKey} />}
     </div>
   )

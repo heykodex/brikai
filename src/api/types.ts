@@ -13,6 +13,20 @@ export interface ModelInfo { id: string; name: string }
 export interface Settings { model: string | null; effort: Effort }
 export interface NewFile { name: string; mime: string; dataB64: string }
 
+export interface StudioInfo { placeName: string; placeId: number; studioVersion: string }
+export interface BridgeAgent {
+  name: string; model: string | null; state: 'idle' | 'working' | 'waiting'
+  currentFile: string | null; filesEdited: number; recentFiles: string[]
+}
+export interface BridgePairing { id: string; code: string; studio: StudioInfo; pluginVersion: string; createdMs: number; expiresMs: number }
+export interface BridgeSession { id: string; connectedMs: number; lastSeenMs: number; online: boolean; studio: StudioInfo; pluginVersion: string }
+export interface BridgePermission { id: string; kind: string; file: string | null; summary: string; requestedMs: number }
+/** What the app knows about the Roblox Studio connection. Times are the app's own clock, in milliseconds. */
+export interface BridgeSnapshot {
+  rev: number; nowMs: number; port: number | null; appKind: string; appVersion: string
+  pairing: BridgePairing | null; session: BridgeSession | null; agent: BridgeAgent; permission: BridgePermission | null
+}
+
 /** Everything the interface can ask the app to do. The desktop build answers from Rust, the preview build from memory. */
 export interface Api {
   mode: 'desktop' | 'preview'
@@ -35,4 +49,10 @@ export interface Api {
   deleteMemory(id: string): Promise<MemoryItem[]>
   sendMessage(chatId: string, text: string, onDelta: (d: string) => void): Promise<ChatView>
   stopGeneration(chatId: string): Promise<void>
+  bridgeSnapshot(): Promise<BridgeSnapshot>
+  /** Calls back on every change to the Studio connection. Returns a function that stops listening. */
+  onBridge(cb: (s: BridgeSnapshot) => void): Promise<() => void>
+  bridgeResolvePairing(id: string, approve: boolean): Promise<void>
+  bridgeDisconnect(): Promise<void>
+  bridgeResolvePermission(id: string, allow: boolean): Promise<boolean>
 }

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { Api } from './types'
+import type { Api, BridgeSnapshot } from './types'
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
@@ -30,6 +30,11 @@ export const tauriApi: Api = {
   addMemory: (text) => call('add_memory', { text }),
   deleteMemory: (id) => call('delete_memory', { id }),
   stopGeneration: (chatId) => call('stop_generation', { chatId }),
+  bridgeSnapshot: () => call('bridge_snapshot'),
+  onBridge: (cb) => listen<BridgeSnapshot>('bridge-changed', (e) => cb(e.payload)),
+  bridgeResolvePairing: (id, approve) => call('bridge_resolve_pairing', { id, approve }),
+  bridgeDisconnect: () => call('bridge_disconnect'),
+  bridgeResolvePermission: (id, allow) => call('bridge_resolve_permission', { id, allow }),
   async sendMessage(chatId, text, onDelta) {
     const unlisten = await listen<{ chatId: string; delta: string }>('chat-delta', (e) => {
       if (e.payload.chatId === chatId) onDelta(e.payload.delta)

@@ -1,6 +1,6 @@
 import { BookMarked, Box, Plus, Search, Settings, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import type { ChatSummary } from '../api/types'
+import type { BridgeSnapshot, ChatSummary } from '../api/types'
 import Logo from './Logo'
 
 export type View = 'chat' | 'search' | 'memory' | 'studio'
@@ -14,6 +14,8 @@ interface Props {
   onDelete: (id: string) => void
   onNav: (v: View) => void
   onSettings: () => void
+  studio: BridgeSnapshot | null
+  onStudioStatus: () => void
 }
 
 function Item({ icon, label, active, onClick }: { icon: ReactNode; label: string; active?: boolean; onClick: () => void }) {
@@ -30,7 +32,7 @@ function Item({ icon, label, active, onClick }: { icon: ReactNode; label: string
   )
 }
 
-export default function Sidebar({ chats, activeId, view, onNew, onOpen, onDelete, onNav, onSettings }: Props) {
+export default function Sidebar({ chats, activeId, view, onNew, onOpen, onDelete, onNav, onSettings, studio, onStudioStatus }: Props) {
   return (
     <aside aria-label="Sidebar" className="flex w-[220px] shrink-0 flex-col border-r border-line p-3 text-xs">
       <div className="mb-4 flex items-center gap-2 text-sm font-semibold">
@@ -68,7 +70,12 @@ export default function Sidebar({ chats, activeId, view, onNew, onOpen, onDelete
         ))}
       </ul>
 
-      <div className="mt-3 border-t border-line pt-3">
+      <div className="mt-3 space-y-0.5 border-t border-line pt-3">
+        <button type="button" onClick={onStudioStatus} className="flex w-full items-center gap-2 whitespace-nowrap rounded px-2 py-1.5 text-left text-neutral-400 transition-colors hover:text-paper">
+          <span aria-hidden className={`size-2 shrink-0 rounded-full ${studio?.session?.online ? 'bg-paper' : 'border border-neutral-500'}`} />
+          Roblox Studio
+          <span className="ml-auto text-[11px] text-mute">{studio?.session ? (studio.session.online ? 'Connected' : 'Not responding') : 'Not connected'}</span>
+        </button>
         <Item icon={<Settings size={13} />} label="Settings" onClick={onSettings} />
       </div>
     </aside>

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import App from '../App'
@@ -147,5 +147,90 @@ describe('markdown', () => {
     expect(blocks.map((b) => b.type)).toEqual(['p', 'ul', 'ol', 'code', 'code'])
     expect(blocks[3]).toMatchObject({ lang: 'luau', code: 'print(1)' })
     expect(blocks[4]).toMatchObject({ lang: 'lua', code: 'local x' })
+  })
+})
+
+describe('Roblox Studio connection', () => {
+  const signedIn = () => fresh({ signedIn: true })
+
+  it('shows Studio as not connected, with steps to connect', async () => {
+    const user = userEvent.setup()
+    render(<App api={signedIn()} />)
+    const status = await screen.findByRole('button', { name: /Roblox Studio/ })
+    expect(status).toHaveTextContent('Not connected')
+    await user.click(status)
+    const dialog = screen.getByRole('dialog', { name: 'Roblox Studio' })
+    expect(within(dialog).getByText(/Install the Brik Connector plugin/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/listening on this computer only, on port 38917/)).toBeInTheDocument()
+  })
+
+  it('asks the person to compare the code, and connects once they approve', async () => {
+    const user = userEvent.setup()
+    const api = signedIn()
+    render(<App api={api} />)
+    await screen.findByRole('button', { name: /Roblox Studio/ })
+    act(() => api.bridge.startPairing('4821'))
+    const dialog = await screen.findByRole('dialog', { name: 'Connect Roblox Studio?' })
+    expect(within(dialog).getByText('4821')).toBeInTheDocument()
+    expect(within(dialog).getByText('Coin Rush')).toBeInTheDocument()
+    expect(within(dialog).getByText(/shows this same code/)).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Connect Roblox Studio?' })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: /Roblox Studio/ })).toHaveTextContent('Connected')
+  })
+
+  it('stays disconnected when the person denies the pairing', async () => {
+    const user = userEvent.setup()
+    const api = signedIn()
+    render(<App api={api} />)
+    await screen.findByRole('button', { name: /Roblox Studio/ })
+    act(() => api.bridge.startPairing())
+    await user.click(await screen.findByRole('button', { name: 'Deny' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: /Roblox Studio/ })).toHaveTextContent('Not connected')
+  })
+
+  it('shows the connection details and disconnects', async () => {
+    const user = userEvent.setup()
+    render(<App api={fresh({ signedIn: true, studio: true })} />)
+    const status = await screen.findByRole('button', { name: /Roblox Studio/ })
+    await waitFor(() => expect(status).toHaveTextContent('Connected'))
+    await user.click(status)
+    const dialog = screen.getByRole('dialog', { name: 'Roblox Studio' })
+    for (const label of ['Connection type', 'Connected app', 'Connection ID', 'Time elapsed', 'Plugin version']) expect(within(dialog).getByText(label)).toBeInTheDocument()
+    expect(within(dialog).getByText('Desktop')).toBeInTheDocument()
+    expect(within(dialog).getByText('c0nn-3ct1-0n1d')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Roblox Studio/ })).toHaveTextContent('Not connected'))
+  })
+
+  it('asks for permission in the app and closes when answered', async () => {
+    const user = userEvent.setup()
+    const api = fresh({ signedIn: true, studio: true })
+    render(<App api={api} />)
+    await screen.findByRole('button', { name: /Roblox Studio/ })
+    act(() => api.bridge.askPermission('ServerScriptService.CoinService'))
+    const dialog = await screen.findByRole('dialog', { name: 'Allow this change in Roblox Studio?' })
+    expect(within(dialog).getByText('ServerScriptService.CoinService')).toBeInTheDocument()
+    expect(within(dialog).getByText(/open in Studio/)).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Allow' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('closes the permission prompt when Studio answers it first', async () => {
+    const api = fresh({ signedIn: true, studio: true })
+    render(<App api={api} />)
+    await screen.findByRole('button', { name: /Roblox Studio/ })
+    act(() => api.bridge.askPermission())
+    await screen.findByRole('dialog', { name: 'Allow this change in Roblox Studio?' })
+    act(() => { api.bridge.resolvePermission('perm-1', true) })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('keeps Brik Studio as a coming-soon page', async () => {
+    const user = userEvent.setup()
+    render(<App api={signedIn()} />)
+    await user.click(await screen.findByRole('button', { name: 'Brik Studio' }))
+    expect(screen.getByText('Coming Soon')).toBeInTheDocument()
   })
 })

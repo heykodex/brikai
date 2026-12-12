@@ -2,6 +2,7 @@
 //! The API key is read here, in Rust, and is never sent to the web view.
 
 use base64::Engine as _;
+use brikai_bridge::{AgentState, Bridge, Decision, Snapshot};
 use brikai_core::{
     engine, ChatSummary, ChatView, Effort, Gemini, MemoryItem, ModelInfo, SearchHit, Settings, Store,
 };
@@ -13,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
     store: Store,
+    bridge: Bridge,
     gemini: Gemini,
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
@@ -73,6 +75,7 @@ fn list_chats(state: State<'_, AppState>) -> Vec<ChatSummary> {
 
 #[tauri::command]
 fn create_chat(state: State<'_, AppState>, model: String, effort: Effort) -> Result<ChatView, String> {
+    state.bridge.set_agent_model(Some(model.clone()));
     state.store.create_chat(&model, effort).map(|c| c.view()).map_err(msg)
 }
 
@@ -93,6 +96,7 @@ fn rename_chat(state: State<'_, AppState>, chat_id: String, title: String) -> Re
 
 #[tauri::command]
 fn set_chat_options(state: State<'_, AppState>, chat_id: String, model: String, effort: Effort) -> Result<ChatView, String> {
+    state.bridge.set_agent_model(Some(model.clone()));
     state.store.set_chat_options(&chat_id, &model, effort).map(|c| c.view()).map_err(msg)
 }
 
@@ -138,12 +142,34 @@ async fn send_message(app: AppHandle, state: State<'_, AppState>, chat_id: Strin
     let mut on_delta = move |d: &str| {
         let _ = emitter.emit("chat-delta", DeltaEvent { chat_id: id.clone(), delta: d.to_string() });
     };
+    state.bridge.set_agent_state(AgentState::Working);
     let result = engine::send_message(&state.store, &state.gemini, &chat_id, &text, &cancel, &mut on_delta).await;
+    state.bridge.set_agent_state(AgentState::Idle);
 
     if let Ok(mut running) = state.running.lock() {
         running.remove(&chat_id);
     }
     result.map_err(msg)
+}
+
+#[tauri::command]
+fn bridge_snapshot(state: State<'_, AppState>) -> Snapshot {
+    state.bridge.snapshot()
+}
+
+#[tauri::command]
+fn bridge_resolve_pairing(state: State<'_, AppState>, id: String, approve: bool) -> Result<(), String> {
+    state.bridge.resolve_pairing(&id, approve).map_err(msg)
+}
+
+#[tauri::command]
+fn bridge_disconnect(state: State<'_, AppState>) {
+    state.bridge.disconnect();
+}
+
+#[tauri::command]
+fn bridge_resolve_permission(state: State<'_, AppState>, id: String, allow: bool) -> bool {
+    state.bridge.resolve_permission(&id, if allow { Decision::Allow } else { Decision::Deny })
 }
 
 #[tauri::command]
@@ -161,7 +187,24 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let store = Store::open(dir)?;
-            app.manage(AppState { store, gemini: Gemini::new(), running: Mutex::new(HashMap::new()) });
+            let bridge = Bridge::new(env!("CARGO_PKG_VERSION"));
+            bridge.set_agent_model(store.load_settings().model);
+
+            // Listen for the Roblox Studio plugin on this computer only, and tell the window whenever the connection changes.
+            let handle = app.handle().clone();
+            let b = bridge.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = b.start().await;
+                let mut rx = b.subscribe();
+                loop {
+                    let _ = handle.emit("bridge-changed", b.snapshot());
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+
+            app.manage(AppState { store, bridge, gemini: Gemini::new(), running: Mutex::new(HashMap::new()) });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -185,6 +228,10 @@ pub fn run() {
             delete_memory,
             send_message,
             stop_generation,
+            bridge_snapshot,
+            bridge_resolve_pairing,
+            bridge_disconnect,
+            bridge_resolve_permission,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Brik AI");

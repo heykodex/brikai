@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/brikai-core", "src-tauri"]
+members = ["crates/brikai-core", "crates/brikai-bridge", "src-tauri"]
 
 [profile.release]
 lto = true

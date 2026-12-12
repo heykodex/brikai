@@ -1,3 +1,4 @@
+import { createMockBridge, type MockBridge } from './mockBridge'
 import type { Api, ChatView, Effort, MemoryItem, ModelInfo } from './types'
 
 const models: ModelInfo[] = [
@@ -15,6 +16,8 @@ export interface MockOptions {
   signedIn?: boolean
   /** Start with the sample "Coin Rush" conversation. */
   demo?: boolean
+  /** Start with Roblox Studio already connected. */
+  studio?: boolean
   /** Delay between streamed pieces. Tests use 0. */
   tick?: number
 }
@@ -23,7 +26,11 @@ export interface MockOptions {
  * Stand-in backend for the browser preview and for tests. It behaves like the desktop app
  * (validates a key, stores chats, memory and files) but keeps everything in memory and never talks to Google.
  */
-export function createMockApi({ signedIn = false, demo = false, tick = 25 }: MockOptions = {}): Api {
+export type MockApi = Api & { bridge: MockBridge }
+
+export function createMockApi({ signedIn = false, demo = false, studio = false, tick = 25 }: MockOptions = {}): MockApi {
+  const bridge = createMockBridge()
+  if (studio) bridge.connect()
   let key: string | null = signedIn ? 'AIzaPreviewKey' : null
   let settings: { model: string | null; effort: Effort } = { model: null, effort: 'medium' }
   const chats = new Map<string, ChatView>()
@@ -53,6 +60,7 @@ export function createMockApi({ signedIn = false, demo = false, tick = 25 }: Moc
   }
 
   return {
+    bridge,
     mode: 'preview',
     async keyStatus() { return key !== null },
     async saveKey(k) {
@@ -99,6 +107,11 @@ export function createMockApi({ signedIn = false, demo = false, tick = 25 }: Moc
     },
     async deleteMemory(id) { memory = memory.filter((m) => m.id !== id); return memory },
     async stopGeneration(id) { aborted.add(id) },
+    async bridgeSnapshot() { return bridge.snapshot() },
+    async onBridge(cb) { return bridge.subscribe(cb) },
+    async bridgeResolvePairing(id, approve) { bridge.resolvePairing(id, approve) },
+    async bridgeDisconnect() { bridge.disconnect() },
+    async bridgeResolvePermission(id, allow) { return bridge.resolvePermission(id, allow) },
     async sendMessage(id, text, onDelta) {
       const c = need(id)
       if (!key) throw new Error('No API key is saved on this computer.')

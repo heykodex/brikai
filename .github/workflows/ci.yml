@@ -13,6 +13,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p brikai-core
+      - run: cargo test -p brikai-bridge
+  plugin:
+    name: Brik Connector plugin tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Luau command-line tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo luau-lang/luau --pattern 'luau-ubuntu.zip' --dir "$RUNNER_TEMP"
+          unzip -q "$RUNNER_TEMP/luau-ubuntu.zip" -d "$HOME/luau"
+          echo "$HOME/luau" >> "$GITHUB_PATH"
+      - run: luau plugin/tests/run.luau
+      - run: for f in Format Client Config Http; do luau-analyze plugin/src/$f.luau; done
+      - name: Bundle compiles
+        run: luau-compile --text plugin/dist/BrikConnector.plugin.lua > /dev/null
+      - name: Bundle is up to date
+        run: python3 plugin/build.py --check
   frontend:
     name: Frontend tests and build
     runs-on: ubuntu-latest
@@ -27,7 +46,7 @@ jobs:
       - run: npm run build:web
   app:
     name: Build desktop app (${{ matrix.os }})
-    needs: [core, frontend]
+    needs: [core, frontend, plugin]
     strategy:
       fail-fast: false
       matrix:
