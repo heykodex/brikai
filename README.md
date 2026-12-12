@@ -60,7 +60,6 @@ src/                  React interface (api/ has the desktop and preview backends
 
 ## Honest status
 
-- `brikai-core` is tested against a mock Gemini server. **It has not been run against the live Gemini API**, so request details for newer models are unverified. In particular, effort maps to `thinkingBudget` for Gemini 2.5 models and to `thinkingLevel` (low or high) for Gemini 3 models, and models outside those families get no thinking setting.
 - The model list comes from Google, filtered to Gemini chat models. If a model in the list rejects requests, pick another.
 - The Tauri shell and the full desktop build are compiled in CI (Linux, Windows, macOS). They were not compiled or launched in the environment where this code was written, so expect to fix small things on first run.
-- No installers are signed or published.
+- No installers are signed or published for the time being.
