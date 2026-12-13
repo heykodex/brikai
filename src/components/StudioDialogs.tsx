@@ -4,7 +4,7 @@ import type { Api, BridgeSnapshot } from '../api/types'
 import { duration, useClock } from '../bridge'
 import { errorText } from '../util'
 
-function Shell({ title, id, onClose, children, top }: { title: string; id: string; onClose?: () => void; children: ReactNode; top?: boolean }) {
+function Shell({ title, id, onClose, children, top, wide }: { title: string; id: string; onClose?: () => void; children: ReactNode; top?: boolean; wide?: boolean }) {
   useEffect(() => {
     if (!onClose) return
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -13,7 +13,7 @@ function Shell({ title, id, onClose, children, top }: { title: string; id: strin
   }, [onClose])
   return (
     <div className={`fixed inset-0 grid place-items-center bg-black/80 p-4 ${top ? 'z-[60]' : 'z-50'}`} onMouseDown={(e) => onClose && e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-labelledby={id} className="fade-in max-h-full w-full max-w-md overflow-y-auto rounded-lg border border-neutral-700 bg-ink p-6 shadow-[0_40px_80px_-20px_#000]">
+      <div role="dialog" aria-modal="true" aria-labelledby={id} className={`fade-in max-h-full w-full ${wide ? 'max-w-2xl' : 'max-w-md'} overflow-y-auto rounded-lg border border-neutral-700 bg-ink p-6 shadow-[0_40px_80px_-20px_#000]`}>
         <div className="flex items-start justify-between gap-4">
           <h2 id={id} className="text-lg font-semibold tracking-tight">{title}</h2>
           {onClose && <button type="button" onClick={onClose} aria-label="Close" className="text-mute hover:text-paper"><X size={18} /></button>}
@@ -72,9 +72,10 @@ export function PermissionDialog({ api, snap }: { api: Api; snap: BridgeSnapshot
   }
 
   return (
-    <Shell title="Allow this change in Roblox Studio?" id="permission-title" top>
-      <p className="mt-3 text-sm leading-relaxed text-neutral-300">{snap.agent.name} wants to {r.kind} {r.file ? <span className="font-mono text-paper">{r.file}</span> : 'a file'}.</p>
-      {r.summary && <p className="mt-3 rounded border border-line bg-[#080808] px-3 py-2 text-sm leading-relaxed text-neutral-300">{r.summary}</p>}
+    <Shell title="Allow this change in Roblox Studio?" id="permission-title" top wide={!!r.detail}>
+      <p className="mt-3 text-sm leading-relaxed text-neutral-300">{snap.agent.name} wants to {r.kind === 'create' ? 'create' : 'edit'} {r.file ? <span className="font-mono text-paper">{r.file}</span> : 'a script'}.</p>
+      {r.summary && <p className="mt-3 text-sm leading-relaxed text-neutral-300">{r.summary}</p>}
+      {r.detail && <Diff text={r.detail} />}
       <p className="mt-4 text-xs text-mute">The same request is open in Studio. Answer it in either place.</p>
       {error && <p role="alert" className="mt-3 text-sm text-neutral-300">{error}</p>}
       <div className="mt-5 flex gap-2">
@@ -82,6 +83,35 @@ export function PermissionDialog({ api, snap }: { api: Api; snap: BridgeSnapshot
         <button type="button" disabled={busy} onClick={() => answer(false)} className="btn btn-ghost !h-9 text-sm">Deny</button>
       </div>
     </Shell>
+  )
+}
+
+/** The change as lines: added lines are bright, removed lines are dimmed and struck through, context is plain. */
+function Diff({ text }: { text: string }) {
+  return (
+    <pre aria-label="Proposed change" className="mt-3 max-h-72 overflow-auto rounded border border-line bg-[#080808] py-2 font-mono text-xs leading-relaxed">
+      {text.split('\n').map((line, i) => {
+        const mark = line[0]
+        const cls = mark === '+' ? 'bg-white/10 text-paper' : mark === '-' ? 'text-mute line-through decoration-neutral-600' : 'text-neutral-400'
+        return <div key={i} className={`whitespace-pre px-3 ${cls}`}>{line || ' '}</div>
+      })}
+    </pre>
+  )
+}
+
+/** Above the composer in Brik Studio: says whether Studio is reachable, because nothing works without it. */
+export function StudioBanner({ snap, onDetails }: { snap: BridgeSnapshot | null; onDetails: () => void }) {
+  const s = snap?.session
+  return (
+    <div className="mb-2 flex items-center justify-between gap-3 rounded-md border border-line px-3 py-2 text-xs">
+      <span className="flex min-w-0 items-center gap-2 text-neutral-300">
+        <span aria-hidden className={`size-2 shrink-0 rounded-full ${s?.online ? 'bg-paper' : 'border border-neutral-500'}`} />
+        <span className="truncate">
+          {s ? (s.online ? `Connected to ${s.studio.placeName || 'Roblox Studio'}` : 'Roblox Studio is not responding') : "Roblox Studio isn't connected. Brik can't read or change your game yet."}
+        </span>
+      </span>
+      <button type="button" onClick={onDetails} className="shrink-0 text-mute underline-offset-2 hover:text-paper hover:underline">{s ? 'Details' : 'How to connect'}</button>
+    </div>
   )
 }
 

@@ -1,11 +1,13 @@
 //! Brik AI core: everything the desktop app does that is not drawing a window.
-//! Local storage lives in [`store`], the Gemini client in [`gemini`], and the chat flow in [`engine`].
+//! Local storage lives in [`store`], the Gemini client in [`gemini`], the chat flow in [`engine`], and the Studio agent in [`studio`].
 
+pub mod diff;
 pub mod engine;
 pub mod error;
 pub mod files;
 pub mod gemini;
 pub mod store;
+pub mod studio;
 pub mod types;
 
 pub use error::{Error, Result};

@@ -111,6 +111,10 @@ impl Store {
     }
 
     pub fn create_chat(&self, model: &str, effort: Effort) -> Result<Chat> {
+        self.create_chat_in(model, effort, false)
+    }
+
+    pub fn create_chat_in(&self, model: &str, effort: Effort, studio: bool) -> Result<Chat> {
         let now = now_ms();
         let chat = Chat {
             id: uuid::Uuid::new_v4().to_string(),
@@ -121,6 +125,7 @@ impl Store {
             effort,
             messages: vec![],
             files: vec![],
+            studio,
         };
         self.save_chat(&chat)?;
         Ok(chat)
@@ -169,7 +174,7 @@ impl Store {
     /// Newest first. Chats that fail to parse are skipped so one damaged file never hides the rest.
     pub fn list_chats(&self) -> Vec<ChatSummary> {
         let mut v: Vec<ChatSummary> =
-            self.all_chats().into_iter().map(|c| ChatSummary { id: c.id, title: c.title, updated: c.updated }).collect();
+            self.all_chats().into_iter().map(|c| ChatSummary { id: c.id, title: c.title, updated: c.updated, studio: c.studio }).collect();
         v.sort_by(|a, b| b.updated.cmp(&a.updated));
         v
     }

@@ -46,6 +46,8 @@ pub fn router(bridge: Bridge, port: u16) -> Router {
         .route("/v1/status", get(status))
         .route("/v1/ping", get(ping))
         .route("/v1/permission/{id}", post(permission))
+        .route("/v1/commands", get(commands))
+        .route("/v1/results/{id}", post(result))
         .route("/v1/disconnect", post(disconnect))
         .layer(middleware::from_fn_with_state(hosts, guard))
         .with_state(bridge)
@@ -138,5 +140,42 @@ async fn disconnect(State(b): State<Bridge>, headers: HeaderMap) -> Reply {
     match bearer(&headers) {
         Some(t) if b.disconnect_token(t) => (StatusCode::OK, Json(json!({ "ok": true }))),
         _ => err(StatusCode::UNAUTHORIZED, "This connection is no longer valid."),
+    }
+}
+
+#[derive(Deserialize)]
+struct CommandQuery {
+    wait: Option<u64>,
+}
+
+/// The plugin holds this request open and receives the next job as soon as the app has one.
+async fn commands(State(b): State<Bridge>, headers: HeaderMap, Query(q): Query<CommandQuery>) -> Reply {
+    let token = match authed(&b, &headers) {
+        Ok(t) => t,
+        Err(e) => return e,
+    };
+    let cmd = b.next_command(&token, Duration::from_secs(q.wait.unwrap_or(0).min(25))).await;
+    match bearer(&headers) {
+        Some(t) if b.touch(t) => (StatusCode::OK, Json(json!({ "command": cmd }))),
+        _ => err(StatusCode::UNAUTHORIZED, "This connection is no longer valid."),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ResultBody {
+    ok: bool,
+    value: Value,
+    error: Option<String>,
+}
+
+async fn result(State(b): State<Bridge>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<ResultBody>) -> Reply {
+    if let Err(e) = authed(&b, &headers) {
+        return e;
+    }
+    if b.finish_command(&id, body.ok, body.value, body.error) {
+        (StatusCode::OK, Json(json!({ "ok": true })))
+    } else {
+        err(StatusCode::NOT_FOUND, "Nobody is waiting for that result.")
     }
 }

@@ -78,7 +78,7 @@ H.test("finds the app on a later port, pairs, and shows the code until approved"
 			["38918 GET /v1/hello"] = HELLO,
 			["POST /v1/pair"] = function(body)
 				H.eq(body.studio.placeName, "Coin Rush")
-				H.eq(body.pluginVersion, "0.1.0")
+				H.eq(body.pluginVersion, require("../src/Config").Version)
 				return reply({ pairingId = "p1", code = "4821" })
 			end,
 			["GET /v1/pair/:id"] = function()

@@ -223,6 +223,7 @@ dependencies = [
  "base64 0.22.1",
  "brikai-bridge",
  "brikai-core",
+ "futures-util",
  "serde",
  "serde_json",
  "tauri",

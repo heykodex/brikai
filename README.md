@@ -11,10 +11,10 @@ Built with Rust and [Tauri 2](https://tauri.app). The interface is React, TypeSc
 - Add text, code, image and PDF files to a chat. They are sent to the model as context.
 - Previous chats, saved locally. Search them from the sidebar.
 - Memory: notes that persist across every chat and are sent with each message. Add them in Memory, or save a message with the bookmark button.
-- **Brik Studio** in the sidebar shows what the Roblox Studio integration will do. It is marked Coming Soon.
+- **Brik Studio** in the sidebar: chat with an agent that can read your open Roblox Studio project and change your scripts, one approved change at a time. See below.
 - A disabled **Work** mode next to Chat, reserved for later.
 
-Not built yet: the Roblox Studio plugin, Work mode, and direct editing of Studio projects. The model can only give you code to paste.
+Not built yet: Work mode (longer autonomous runs) and anything beyond scripts, such as editing parts, properties or UI. Plain chats cannot touch Studio. Only Brik Studio chats can.
 
 ## Where your data lives
 
@@ -33,7 +33,7 @@ Your messages and attached files go to Google when you chat. Google's terms for 
 
 ## Roblox Studio connection (Brik Connector)
 
-Brik Connector is a small Studio plugin that links Roblox Studio to this app. It is a connector only: it shows status and asks for permission. You still prompt from the app, and the plugin has no prompt box. Direct script editing (Brik Studio) comes later.
+Brik Connector is a small Studio plugin that links Roblox Studio to this app. It shows status and asks for permission, and it carries out the reads and edits the agent asks for. You always prompt from the app: the plugin has no prompt box.
 
 **Install**
 
@@ -64,6 +64,24 @@ python3 plugin/build.py --check    # fail if the bundle is out of date
 luau plugin/tests/run.luau         # plugin tests (needs the Luau command-line tools)
 cargo test -p brikai-bridge        # the app side of the connection
 ```
+
+## Brik Studio
+
+Open **Brik Studio** in the sidebar (after installing and connecting Brik Connector, above) and describe what you want. The agent can:
+
+- look through your project (`list_tree`), read a script (`read_script`), search every script (`search_scripts`) and see what you have selected (`get_selection`). None of these change anything;
+- edit an existing script (`update_script`) or create a new one (`create_script`).
+
+**Every change needs your permission.** The app shows the script and a diff of exactly what will change, and Studio shows the same request. Either one can allow or deny it, and the first answer wins. Nothing is sent to Studio until someone allows it, and a request nobody answers within five minutes is withdrawn. The app enforces this in the bridge, so the model cannot skip it.
+
+**Safety checks**
+
+- The agent must read a script before editing it. The edit carries the hash of what it read, and Studio refuses it if the script has changed since, so it can never overwrite work you did in the meantime.
+- Each applied change is one step in Studio's undo history. Press Ctrl+Z once to take it back.
+- If you decline a change, the agent is told not to retry it.
+- Edits replace the whole script, so large scripts mean large replies. Scripts over 300,000 characters can't be read.
+- Brik Studio chats are kept in your chat list with a small mark. Plain chats never get these tools.
+- Scripts and the files the agent reads are sent to Google as part of the chat, like any other message.
 
 ## Develop
 
@@ -100,7 +118,9 @@ src/                  React interface (api/ has the desktop and preview backends
 - The model list comes from Google, filtered to Gemini chat models. If a model in the list rejects requests, pick another.
 - The Tauri shell and the full desktop build are compiled in CI (Linux, Windows, macOS). They were not compiled or launched in the environment where this code was written, so expect to fix small things on first run.
 - **Brik Connector has never run in real Roblox Studio.** The bridge is tested over real HTTP and the plugin's logic is tested with a fake Roblox environment, but the interface (fonts, layout), the dock widget and the localhost permission prompt are unverified. Expect small fixes on first run.
-- The agent card shows the agent, model and state from the app. File edit counts stay at zero until Brik Studio can edit scripts.
+- **Brik Studio's tool use has never run end to end.** The pieces are tested separately against fakes (the agent loop against a mock Gemini server, the bridge over real HTTP, the plugin's tools against a fake DataModel), but never together, against real Studio, or against live Gemini function calling. In particular, how `ScriptEditorService`, undo recording and an open script editor behave in Studio, and how Gemini 3 models handle the tool turns, are unverified.
+- Brik can only read and write scripts. Instances other than scripts can be listed but not changed.
+- If two objects share a name, or a name contains `/`, the agent can see them but can't open or edit them.
 - The web app kind is reserved in the protocol. Only the desktop app is implemented.
 - CI downloads the latest Luau release for the plugin tests, so a Luau update could break them until the plugin is adjusted.
 - No installers are signed or published for the time being.

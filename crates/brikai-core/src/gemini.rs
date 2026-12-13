@@ -101,6 +101,20 @@ impl Gemini {
         cancel: &AtomicBool,
         on_delta: &mut (dyn FnMut(&str) + Send),
     ) -> Result<String> {
+        Ok(self.stream_turn(key, model, body, cancel, on_delta).await?.text)
+    }
+
+    /// Like `stream`, but also returns any tool calls the model made and the raw parts of its answer.
+    /// The raw parts must be sent back unchanged with the tool results, because newer models attach
+    /// signatures to them.
+    pub async fn stream_turn(
+        &self,
+        key: &str,
+        model: &str,
+        body: &Value,
+        cancel: &AtomicBool,
+        on_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Turn> {
         if model.is_empty() || !model.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_') {
             return Err(Error::Invalid("Pick a model first.".into()));
         }
@@ -121,9 +135,13 @@ impl Gemini {
 
         let mut parser = SseParser::default();
         let mut reply = String::new();
+        let mut raw_parts: Vec<Value> = vec![];
+        let mut calls: Vec<ToolCall> = vec![];
         let mut finish: Option<String> = None;
         let mut stream = resp.bytes_stream();
         let mut handle = |payload: &str, reply: &mut String, on_delta: &mut (dyn FnMut(&str) + Send)| -> Result<()> {
+            let raw_parts = &mut raw_parts;
+            let calls = &mut calls;
             let v: Value = serde_json::from_str(payload)?;
             if let Some(msg) = v["error"]["message"].as_str() {
                 return Err(Error::Api(msg.to_string()));
@@ -139,11 +157,17 @@ impl Gemini {
             }
             let mut piece = String::new();
             for part in cand["content"]["parts"].as_array().into_iter().flatten() {
+                if let Some(fc) = part.get("functionCall") {
+                    calls.push(ToolCall { name: fc["name"].as_str().unwrap_or_default().to_string(), args: fc["args"].clone() });
+                    raw_parts.push(part.clone());
+                    continue;
+                }
                 if part["thought"].as_bool() == Some(true) {
                     continue;
                 }
                 if let Some(t) = part["text"].as_str() {
                     piece.push_str(t);
+                    raw_parts.push(part.clone());
                 }
             }
             if !piece.is_empty() {
@@ -155,7 +179,7 @@ impl Gemini {
 
         while let Some(chunk) = stream.next().await {
             if cancel.load(Ordering::Relaxed) {
-                return Ok(reply);
+                return Ok(Turn { text: reply, parts: raw_parts, calls });
             }
             let bytes = chunk.map_err(net)?;
             for payload in parser.push(&bytes) {
@@ -165,12 +189,27 @@ impl Gemini {
         if let Some(payload) = parser.finish() {
             handle(&payload, &mut reply, on_delta)?;
         }
-        if reply.is_empty() && !cancel.load(Ordering::Relaxed) {
+        if reply.is_empty() && calls.is_empty() && !cancel.load(Ordering::Relaxed) {
             let why = finish.map(|f| format!(" (finish reason: {f})")).unwrap_or_default();
             return Err(Error::Api(format!("The model returned no text{why}.")));
         }
-        Ok(reply)
+        Ok(Turn { text: reply, parts: raw_parts, calls })
     }
+}
+
+/// A request from the model to run one of the tools it was given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    pub name: String,
+    pub args: Value,
+}
+
+/// One answer from the model: its text, the tools it wants to run, and its raw parts for the next request.
+#[derive(Debug, Clone)]
+pub struct Turn {
+    pub text: String,
+    pub parts: Vec<Value>,
+    pub calls: Vec<ToolCall>,
 }
 
 /// Reads Server-Sent Events from arbitrary byte chunks. Gemini sends one JSON object per `data:` line.
@@ -225,13 +264,26 @@ pub fn thinking_config(model: &str, effort: Effort) -> Option<Value> {
 }
 
 pub fn system_prompt(memory: &[MemoryItem]) -> String {
+    prompt(memory, false)
+}
+
+/// The same prompt for Brik Studio chats, where the model can use tools instead of handing code to the user.
+pub fn studio_system_prompt(memory: &[MemoryItem]) -> String {
+    prompt(memory, true)
+}
+
+fn prompt(memory: &[MemoryItem], studio: bool) -> String {
     let mut s = String::from(
         "You are Brik AI, a development assistant for Roblox creators. You are strong at Luau, Roblox Studio, \
          the Roblox engine services and APIs, and game architecture. Be precise and concise, explain your \
-         reasoning briefly, and put code in fenced code blocks with a language tag. In this app you cannot \
-         edit the user's Roblox Studio project directly, so give code the user can copy into Studio, and say \
-         which script it belongs in.",
+         reasoning briefly, and put code in fenced code blocks with a language tag.",
     );
+    if !studio {
+        s.push_str(
+            " In this app you cannot edit the user's Roblox Studio project directly, so give code the user can \
+             copy into Studio, and say which script it belongs in.",
+        );
+    }
     if !memory.is_empty() {
         s.push_str("\n\nThe user asked you to remember these things. Use them when relevant:\n");
         for m in memory {
@@ -256,19 +308,46 @@ fn file_parts(files: &[ContextFile]) -> Vec<Value> {
 
 /// Builds the request body: system prompt with memory, attached files, then the conversation so far.
 pub fn build_request(chat: &Chat, memory: &[MemoryItem]) -> Value {
+    build_request_with(chat, memory, &system_prompt(memory))
+}
+
+/// A short note of what the agent did in Studio earlier, so it still knows after a restart.
+fn steps_note(steps: &[Step]) -> Option<String> {
+    let done: Vec<String> = steps
+        .iter()
+        .filter(|s| s.status != StepStatus::Running)
+        .map(|s| match s.status {
+            StepStatus::Done => format!("{} {}", s.tool, s.target),
+            StepStatus::Denied => format!("{} {} (declined by the user)", s.tool, s.target),
+            _ => format!("{} {} (failed)", s.tool, s.target),
+        })
+        .collect();
+    if done.is_empty() { None } else { Some(format!("[Earlier in this chat you used these tools in Roblox Studio: {}]", done.join("; "))) }
+}
+
+pub fn build_request_with(chat: &Chat, memory: &[MemoryItem], system: &str) -> Value {
+    let _ = memory;
     let mut contents: Vec<Value> = vec![];
     let mut first_user = true;
-    for m in chat.messages.iter().filter(|m| !m.error && !m.text.trim().is_empty()) {
+    for m in chat.messages.iter().filter(|m| !m.error && (!m.text.trim().is_empty() || !m.steps.is_empty())) {
         let mut parts: Vec<Value> = vec![];
         if m.role == Role::User && first_user {
             parts.extend(file_parts(&chat.files));
             first_user = false;
         }
-        parts.push(json!({ "text": m.text }));
+        if let Some(note) = steps_note(&m.steps) {
+            parts.push(json!({ "text": note }));
+        }
+        if !m.text.trim().is_empty() {
+            parts.push(json!({ "text": m.text }));
+        }
+        if parts.is_empty() {
+            continue;
+        }
         contents.push(json!({ "role": if m.role == Role::User { "user" } else { "model" }, "parts": parts }));
     }
     let mut body = json!({
-        "systemInstruction": { "parts": [{ "text": system_prompt(memory) }] },
+        "systemInstruction": { "parts": [{ "text": system }] },
         "contents": contents,
     });
     if let Some(t) = thinking_config(&chat.model, chat.effort) {

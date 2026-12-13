@@ -2,9 +2,9 @@
 //! The API key is read here, in Rust, and is never sent to the web view.
 
 use base64::Engine as _;
-use brikai_bridge::{AgentState, Bridge, Decision, Snapshot};
+use brikai_bridge::{AgentState, Approval as BridgeApproval, Bridge, BridgeError, Decision, Snapshot};
 use brikai_core::{
-    engine, ChatSummary, ChatView, Effort, Gemini, MemoryItem, ModelInfo, SearchHit, Settings, Store,
+    engine, studio, ChatSummary, ChatView, Effort, Gemini, MemoryItem, ModelInfo, SearchHit, Settings, Store,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -17,6 +17,34 @@ struct AppState {
     bridge: Bridge,
     gemini: Gemini,
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+/// Lets the Studio agent run its tools through the local bridge to the plugin.
+struct BridgeTools(Bridge);
+
+impl studio::Tools for BridgeTools {
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        args: serde_json::Value,
+        approval: Option<studio::Approval>,
+    ) -> futures_util::future::BoxFuture<'a, Result<serde_json::Value, studio::ToolFailure>> {
+        Box::pin(async move {
+            let approval = approval.map(|a| BridgeApproval { kind: a.kind, file: a.file, summary: a.summary, detail: a.detail });
+            self.0.run_tool(name, args, approval).await.map_err(|e| studio::ToolFailure {
+                declined: matches!(e, BridgeError::Denied | BridgeError::PermissionTimedOut),
+                message: e.to_string(),
+            })
+        })
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StepEvent {
+    chat_id: String,
+    index: usize,
+    step: brikai_core::Step,
 }
 
 #[derive(Clone, Serialize)]
@@ -74,9 +102,9 @@ fn list_chats(state: State<'_, AppState>) -> Vec<ChatSummary> {
 }
 
 #[tauri::command]
-fn create_chat(state: State<'_, AppState>, model: String, effort: Effort) -> Result<ChatView, String> {
+fn create_chat(state: State<'_, AppState>, model: String, effort: Effort, studio: Option<bool>) -> Result<ChatView, String> {
     state.bridge.set_agent_model(Some(model.clone()));
-    state.store.create_chat(&model, effort).map(|c| c.view()).map_err(msg)
+    state.store.create_chat_in(&model, effort, studio.unwrap_or(false)).map(|c| c.view()).map_err(msg)
 }
 
 #[tauri::command]
@@ -143,7 +171,19 @@ async fn send_message(app: AppHandle, state: State<'_, AppState>, chat_id: Strin
         let _ = emitter.emit("chat-delta", DeltaEvent { chat_id: id.clone(), delta: d.to_string() });
     };
     state.bridge.set_agent_state(AgentState::Working);
-    let result = engine::send_message(&state.store, &state.gemini, &chat_id, &text, &cancel, &mut on_delta).await;
+    let is_studio = state.store.load_chat(&chat_id).map(|c| c.studio).unwrap_or(false);
+    let result = if is_studio {
+        // Brik Studio chats let the model read and change the connected Studio project, one approved change at a time.
+        let step_emitter = app.clone();
+        let step_chat = chat_id.clone();
+        let mut on_step = move |index: usize, step: &brikai_core::Step| {
+            let _ = step_emitter.emit("chat-step", StepEvent { chat_id: step_chat.clone(), index, step: step.clone() });
+        };
+        let tools = BridgeTools(state.bridge.clone());
+        studio::send_studio_message(&state.store, &state.gemini, &tools, &chat_id, &text, &cancel, &mut on_delta, &mut on_step).await
+    } else {
+        engine::send_message(&state.store, &state.gemini, &chat_id, &text, &cancel, &mut on_delta).await
+    };
     state.bridge.set_agent_state(AgentState::Idle);
 
     if let Ok(mut running) = state.running.lock() {

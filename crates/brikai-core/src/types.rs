@@ -18,6 +18,28 @@ pub enum Role {
     Model,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepStatus {
+    Running,
+    Done,
+    Denied,
+    Failed,
+}
+
+/// One thing the agent did in Roblox Studio while answering, such as reading or editing a script.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub tool: String,
+    /// The script or place the step is about, for display.
+    pub target: String,
+    pub status: StepStatus,
+    /// Why it failed or was declined, or a short result such as "+6 -3 lines".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -28,6 +50,8 @@ pub struct Message {
     /// True for a message that records a failed request, so the UI can style it and it is never sent back to the model.
     #[serde(default)]
     pub error: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
 }
 
 /// A file the user added to a chat. Text files keep `text`, images and PDFs keep `data_b64`.
@@ -56,6 +80,9 @@ pub struct Chat {
     pub messages: Vec<Message>,
     #[serde(default)]
     pub files: Vec<ContextFile>,
+    /// A Brik Studio chat: the agent can read and edit the connected Roblox Studio project.
+    #[serde(default)]
+    pub studio: bool,
 }
 
 /// What the interface receives: the chat without file contents.
@@ -79,6 +106,7 @@ pub struct ChatView {
     pub effort: Effort,
     pub messages: Vec<Message>,
     pub files: Vec<FileInfo>,
+    pub studio: bool,
 }
 
 impl From<&ContextFile> for FileInfo {
@@ -98,6 +126,7 @@ impl Chat {
             effort: self.effort,
             messages: self.messages.clone(),
             files: self.files.iter().map(FileInfo::from).collect(),
+            studio: self.studio,
         }
     }
 }
@@ -108,6 +137,8 @@ pub struct ChatSummary {
     pub id: String,
     pub title: String,
     pub updated: u64,
+    #[serde(default)]
+    pub studio: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

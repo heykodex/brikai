@@ -40,7 +40,7 @@ fn chat_with(text: &str) -> Chat {
     let d = tempdir().unwrap();
     let s = Store::open(d.path()).unwrap();
     let mut c = s.create_chat("gemini-2.5-flash", Effort::Medium).unwrap();
-    c.messages.push(brikai_core::Message { id: "1".into(), role: Role::User, text: text.into(), ts: 1, error: false });
+    c.messages.push(brikai_core::Message { id: "1".into(), role: Role::User, text: text.into(), ts: 1, error: false, steps: vec![] });
     c
 }
 
@@ -49,8 +49,8 @@ fn request_carries_memory_files_and_skips_error_messages() {
     let mut c = chat_with("first question");
     c.files.push(brikai_core::ContextFile { id: "f".into(), name: "Coin.luau".into(), mime: "text/plain".into(), size: 5, text: Some("print(1)".into()), data_b64: None });
     c.files.push(brikai_core::ContextFile { id: "g".into(), name: "a.png".into(), mime: "image/png".into(), size: 3, text: None, data_b64: Some("AAEC".into()) });
-    c.messages.push(brikai_core::Message { id: "2".into(), role: Role::Model, text: "boom".into(), ts: 2, error: true });
-    c.messages.push(brikai_core::Message { id: "3".into(), role: Role::User, text: "second".into(), ts: 3, error: false });
+    c.messages.push(brikai_core::Message { id: "2".into(), role: Role::Model, text: "boom".into(), ts: 2, error: true, steps: vec![] });
+    c.messages.push(brikai_core::Message { id: "3".into(), role: Role::User, text: "second".into(), ts: 3, error: false, steps: vec![] });
     let mem = vec![MemoryItem { id: "m".into(), text: "I use strict Luau".into(), created: 0 }];
 
     let body = build_request(&c, &mem);

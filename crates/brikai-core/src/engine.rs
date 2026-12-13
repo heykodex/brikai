@@ -4,7 +4,7 @@ use crate::store::{now_ms, Store};
 use crate::types::*;
 use std::sync::atomic::AtomicBool;
 
-fn title_from(text: &str) -> String {
+pub(crate) fn title_from(text: &str) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or(DEFAULT_TITLE).trim();
     let mut t: String = line.chars().take(48).collect();
     if line.chars().count() > 48 {
@@ -30,7 +30,7 @@ pub async fn send_message(
     let key = store.load_key()?.ok_or(Error::NoKey)?;
     let mut chat = store.load_chat(chat_id)?;
 
-    chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::User, text: text.to_string(), ts: now_ms(), error: false });
+    chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::User, text: text.to_string(), ts: now_ms(), error: false, steps: vec![] });
     if chat.title == DEFAULT_TITLE {
         chat.title = title_from(text);
     }
@@ -41,10 +41,10 @@ pub async fn send_message(
     match gemini.stream(&key, &chat.model, &body, cancel, on_delta).await {
         Ok(reply) if reply.is_empty() => {}
         Ok(reply) => {
-            chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::Model, text: reply, ts: now_ms(), error: false })
+            chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::Model, text: reply, ts: now_ms(), error: false, steps: vec![] })
         }
         Err(e) => {
-            chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::Model, text: e.to_string(), ts: now_ms(), error: true })
+            chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::Model, text: e.to_string(), ts: now_ms(), error: true, steps: vec![] })
         }
     }
     chat.updated = now_ms();

@@ -282,3 +282,200 @@ async fn start_skips_ports_that_are_taken() {
         assert_ne!(port, FIRST_PORT);
     }
 }
+
+// ---- tools -----------------------------------------------------------------------------------------------------------
+
+/// Plays the plugin: takes one job, checks it, and answers.
+async fn plugin_answers(base: String, token: String, reply: Value) -> Value {
+    let http = reqwest::Client::new();
+    let r: Value = http.get(format!("{base}/v1/commands?wait=5")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    let cmd = r["command"].clone();
+    assert!(cmd["id"].is_string(), "the plugin should have received a job: {r}");
+    let id = cmd["id"].as_str().unwrap();
+    let ok = http.post(format!("{base}/v1/results/{id}")).bearer_auth(&token).json(&reply).send().await.unwrap();
+    assert_eq!(ok.status(), 200);
+    cmd
+}
+
+fn approval(file: &str) -> Approval {
+    Approval { kind: "edit".into(), file: file.into(), summary: "+1 -1 lines".into(), detail: Some("-old\n+new".into()) }
+}
+
+#[tokio::test]
+async fn a_read_tool_reaches_the_plugin_and_returns_its_answer() {
+    let r = rig().await;
+    let token = r.pair().await;
+    let plugin = tokio::spawn(plugin_answers(r.base.clone(), token, json!({ "ok": true, "value": { "children": ["ServerScriptService"] } })));
+    let out = r.bridge.run_tool("list_tree", json!({ "path": "" }), None).await.unwrap();
+    assert_eq!(out["children"][0], "ServerScriptService");
+    let cmd = plugin.await.unwrap();
+    assert_eq!(cmd["name"], "list_tree");
+    assert_eq!(cmd["args"]["path"], "");
+}
+
+#[tokio::test]
+async fn a_plugin_error_comes_back_as_a_readable_failure() {
+    let r = rig().await;
+    let token = r.pair().await;
+    tokio::spawn(plugin_answers(r.base.clone(), token, json!({ "ok": false, "error": "No script at ServerScriptService/Nope." })));
+    let err = r.bridge.run_tool("read_script", json!({ "path": "ServerScriptService/Nope" }), None).await.unwrap_err();
+    assert_eq!(err, BridgeError::ToolFailed("No script at ServerScriptService/Nope.".into()));
+}
+
+#[tokio::test]
+async fn nothing_is_sent_when_no_studio_is_connected() {
+    let r = rig().await;
+    assert_eq!(r.bridge.run_tool("list_tree", json!({}), None).await.unwrap_err(), BridgeError::NoSession);
+}
+
+#[tokio::test]
+async fn unknown_tools_are_refused() {
+    let r = rig().await;
+    r.pair().await;
+    assert!(matches!(r.bridge.run_tool("delete_everything", json!({}), None).await, Err(BridgeError::ToolFailed(_))));
+}
+
+#[tokio::test]
+async fn a_change_without_an_approval_is_refused_and_never_sent() {
+    let r = rig().await;
+    let token = r.pair().await;
+    for tool in ["update_script", "create_script"] {
+        assert_eq!(r.bridge.run_tool(tool, json!({}), None).await.unwrap_err(), BridgeError::ApprovalRequired);
+    }
+    let (_, v) = r.get("/v1/commands?wait=0", Some(&token)).await;
+    assert!(v["command"].is_null(), "no job should be waiting");
+}
+
+#[tokio::test]
+async fn a_change_waits_for_the_person_and_then_runs() {
+    let r = rig().await;
+    let token = r.pair().await;
+    let bridge = r.bridge.clone();
+    let call = tokio::spawn(async move { bridge.run_tool("update_script", json!({ "path": "ServerScriptService/Coins", "source": "new" }), Some(approval("ServerScriptService/Coins"))).await });
+
+    // The request appears for both sides, with the diff for the app only.
+    let mut seen = None;
+    for _ in 0..100 {
+        if let Some(p) = r.bridge.snapshot().permission {
+            seen = Some(p);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let req = seen.expect("a permission request should be open");
+    assert_eq!(req.file.as_deref(), Some("ServerScriptService/Coins"));
+    assert_eq!(req.detail.as_deref(), Some("-old\n+new"));
+    let (_, status) = r.get("/v1/status", Some(&token)).await;
+    assert_eq!(status["permission"]["file"], "ServerScriptService/Coins");
+    assert!(status["permission"].get("detail").is_none(), "Studio does not get the diff");
+    let (_, jobs) = r.get("/v1/commands?wait=0", Some(&token)).await;
+    assert!(jobs["command"].is_null(), "nothing may be sent before the person allows it");
+
+    let plugin = tokio::spawn(plugin_answers(r.base.clone(), token.clone(), json!({ "ok": true, "value": { "hash": "abc" } })));
+    assert!(r.bridge.resolve_permission(&req.id, Decision::Allow));
+    assert_eq!(call.await.unwrap().unwrap()["hash"], "abc");
+    plugin.await.unwrap();
+
+    let snap = r.bridge.snapshot();
+    assert_eq!(snap.agent.files_edited, 1);
+    assert_eq!(snap.agent.recent_files, vec!["ServerScriptService/Coins".to_string()]);
+    assert!(snap.agent.current_file.is_none());
+}
+
+#[tokio::test]
+async fn studio_can_answer_the_permission_request_too() {
+    let r = rig().await;
+    let token = r.pair().await;
+    let bridge = r.bridge.clone();
+    let call = tokio::spawn(async move { bridge.run_tool("create_script", json!({}), Some(approval("ServerScriptService/New"))).await });
+    let mut id = None;
+    for _ in 0..100 {
+        if let Some(p) = r.bridge.snapshot().permission {
+            id = Some(p.id);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let id = id.unwrap();
+    let plugin = tokio::spawn(plugin_answers(r.base.clone(), token.clone(), json!({ "ok": true, "value": {} })));
+    let (code, _) = r.post(&format!("/v1/permission/{id}"), Some(&token), json!({ "decision": "allow" })).await;
+    assert_eq!(code, 200);
+    call.await.unwrap().unwrap();
+    plugin.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_denied_change_is_never_sent_and_is_not_counted() {
+    let r = rig().await;
+    let token = r.pair().await;
+    let bridge = r.bridge.clone();
+    let call = tokio::spawn(async move { bridge.run_tool("update_script", json!({}), Some(approval("ServerScriptService/Coins"))).await });
+    let mut id = None;
+    for _ in 0..100 {
+        if let Some(p) = r.bridge.snapshot().permission {
+            id = Some(p.id);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    r.bridge.resolve_permission(&id.unwrap(), Decision::Deny);
+    assert_eq!(call.await.unwrap().unwrap_err(), BridgeError::Denied);
+    let (_, jobs) = r.get("/v1/commands?wait=0", Some(&token)).await;
+    assert!(jobs["command"].is_null());
+    let snap = r.bridge.snapshot();
+    assert_eq!(snap.agent.files_edited, 0);
+    assert!(snap.agent.current_file.is_none());
+}
+
+#[tokio::test]
+async fn an_unanswered_request_times_out_without_changing_anything() {
+    let r = rig().await;
+    r.pair().await;
+    let err = r.bridge.run_tool_within("update_script", json!({}), Some(approval("A/B")), Duration::from_millis(150)).await.unwrap_err();
+    assert_eq!(err, BridgeError::PermissionTimedOut);
+    assert!(r.bridge.snapshot().permission.is_none(), "the request is withdrawn");
+}
+
+#[tokio::test]
+async fn a_failed_change_is_not_counted_as_edited() {
+    let r = rig().await;
+    let token = r.pair().await;
+    let bridge = r.bridge.clone();
+    let call = tokio::spawn(async move { bridge.run_tool("update_script", json!({}), Some(approval("A/B"))).await });
+    let mut id = None;
+    for _ in 0..100 {
+        if let Some(p) = r.bridge.snapshot().permission {
+            id = Some(p.id);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let plugin = tokio::spawn(plugin_answers(r.base.clone(), token, json!({ "ok": false, "error": "The script changed since Brik read it." })));
+    r.bridge.resolve_permission(&id.unwrap(), Decision::Allow);
+    assert!(matches!(call.await.unwrap(), Err(BridgeError::ToolFailed(_))));
+    plugin.await.unwrap();
+    assert_eq!(r.bridge.snapshot().agent.files_edited, 0);
+}
+
+#[tokio::test]
+async fn disconnecting_fails_a_job_that_is_waiting() {
+    let r = rig().await;
+    r.pair().await;
+    let bridge = r.bridge.clone();
+    let call = tokio::spawn(async move { bridge.run_tool("list_tree", json!({}), None).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    r.bridge.disconnect();
+    assert_eq!(call.await.unwrap().unwrap_err(), BridgeError::ToolDisconnected);
+}
+
+#[tokio::test]
+async fn job_routes_need_a_valid_login() {
+    let r = rig().await;
+    let (code, _) = r.get("/v1/commands?wait=0", None).await;
+    assert_eq!(code, 401);
+    let (code, _) = r.post("/v1/results/job-x", Some("nope"), json!({ "ok": true })).await;
+    assert_eq!(code, 401);
+    let token = r.pair().await;
+    let (code, _) = r.post("/v1/results/job-unknown", Some(&token), json!({ "ok": true })).await;
+    assert_eq!(code, 404);
+}

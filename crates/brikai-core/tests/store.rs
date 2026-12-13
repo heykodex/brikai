@@ -47,7 +47,7 @@ fn chats_round_trip_and_list_newest_first() {
     let a = s.create_chat("gemini-2.5-flash", Effort::Medium).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(5));
     let mut b = s.create_chat("gemini-2.5-pro", Effort::High).unwrap();
-    b.messages.push(Message { id: "m1".into(), role: Role::User, text: "hello".into(), ts: 1, error: false });
+    b.messages.push(Message { id: "m1".into(), role: Role::User, text: "hello".into(), ts: 1, error: false, steps: vec![] });
     b.updated += 10;
     s.save_chat(&b).unwrap();
 
@@ -114,8 +114,8 @@ fn search_finds_titles_and_messages_but_not_errors() {
     let (_d, s) = store();
     let mut c = s.create_chat("m", Effort::Low).unwrap();
     c.title = "Coin pickup bug".into();
-    c.messages.push(Message { id: "1".into(), role: Role::User, text: "Why does Touched fire repeatedly?".into(), ts: 1, error: false });
-    c.messages.push(Message { id: "2".into(), role: Role::Model, text: "quota exceeded secretword".into(), ts: 2, error: true });
+    c.messages.push(Message { id: "1".into(), role: Role::User, text: "Why does Touched fire repeatedly?".into(), ts: 1, error: false, steps: vec![] });
+    c.messages.push(Message { id: "2".into(), role: Role::Model, text: "quota exceeded secretword".into(), ts: 2, error: true, steps: vec![] });
     s.save_chat(&c).unwrap();
 
     assert_eq!(s.search("COIN").len(), 1);

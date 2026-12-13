@@ -1,8 +1,9 @@
 import { BookmarkPlus, X } from 'lucide-react'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import type { ChatView, Effort, ModelInfo } from '../api/types'
+import type { ChatView, Effort, ModelInfo, Step } from '../api/types'
 import Composer from '../components/Composer'
 import Markdown from '../components/Markdown'
+import Steps from '../components/Steps'
 
 export interface Notice { kind: 'error' | 'info'; text: string }
 
@@ -22,6 +23,11 @@ interface Props {
   onModel: (m: string) => void
   onEffort: (e: Effort) => void
   onRemember: (text: string) => void
+  /** Brik Studio: the agent can read and change the connected Roblox Studio project. */
+  studio?: boolean
+  liveSteps?: Step[]
+  /** Shown above the composer in Brik Studio. */
+  banner?: React.ReactNode
 }
 
 export default function ChatPanel(p: Props) {
@@ -30,7 +36,7 @@ export default function ChatPanel(p: Props) {
   const sending = p.streaming !== null
   const messages = p.chat?.messages ?? []
 
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [messages.length, p.streaming, p.pending])
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [messages.length, p.streaming, p.pending, p.liveSteps?.length])
 
   const onDrop = (e: DragEvent) => {
     e.preventDefault()
@@ -41,14 +47,14 @@ export default function ChatPanel(p: Props) {
 
   return (
     <section
-      aria-label="Chat"
+      aria-label={p.studio ? 'Brik Studio' : 'Chat'}
       className="relative flex min-w-0 flex-1 flex-col"
       onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false) }}
       onDrop={onDrop}
     >
       <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-line px-5">
-        <h1 className="truncate text-sm font-semibold">{p.chat?.title ?? 'New chat'}</h1>
+        <h1 className="truncate text-sm font-semibold">{p.chat?.title ?? (p.studio ? 'Brik Studio' : 'New chat')}</h1>
         <div role="group" aria-label="Mode" className="flex shrink-0 rounded-md border border-line p-0.5 text-xs">
           <button type="button" aria-pressed="true" className="rounded bg-paper px-3 py-1 font-semibold text-ink">Chat</button>
           <button type="button" disabled title="Work mode is coming later" className="rounded px-3 py-1 text-neutral-600">Work</button>
@@ -59,8 +65,12 @@ export default function ChatPanel(p: Props) {
         <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-5 py-6">
           {empty ? (
             <div className="m-auto py-16 text-left">
-              <h2 className="display text-5xl">What are we building?</h2>
-              <p className="mt-4 max-w-md leading-relaxed text-mute">Describe a feature or paste a bug. Add scripts with the paperclip so Brik can read them, and pick a model below.</p>
+              <h2 className="display text-5xl">{p.studio ? 'What should Brik change?' : 'What are we building?'}</h2>
+              <p className="mt-4 max-w-md leading-relaxed text-mute">
+                {p.studio
+                  ? 'Describe a bug or a feature. Brik reads your scripts in Roblox Studio, shows you each change as a diff, and writes it only when you allow it. Ctrl+Z undoes it.'
+                  : 'Describe a feature or paste a bug. Add scripts with the paperclip so Brik can read them, and pick a model below.'}
+              </p>
             </div>
           ) : (
             <ol className="space-y-6">
@@ -76,7 +86,10 @@ export default function ChatPanel(p: Props) {
                   ) : m.error ? (
                     <p role="alert" className="border-l-2 border-neutral-500 pl-3 text-sm leading-relaxed text-neutral-300 [overflow-wrap:anywhere]">{m.text}</p>
                   ) : (
-                    <Markdown text={m.text} />
+                    <>
+                      <Steps steps={m.steps ?? []} />
+                      <Markdown text={m.text} />
+                    </>
                   )}
                 </li>
               ))}
@@ -85,6 +98,7 @@ export default function ChatPanel(p: Props) {
               )}
               {sending && (
                 <li aria-live="polite" aria-label="Brik is replying">
+                  <Steps steps={p.liveSteps ?? []} />
                   {p.streaming ? <Markdown text={p.streaming} /> : null}
                   <span aria-hidden className="slot text-paper" />
                 </li>
@@ -96,6 +110,7 @@ export default function ChatPanel(p: Props) {
       </div>
 
       <div className="mx-auto w-full max-w-3xl px-5 pb-4">
+        {p.banner}
         {p.notice && (
           <div role={p.notice.kind === 'error' ? 'alert' : 'status'} className="mb-2 flex items-start justify-between gap-3 rounded-md border border-neutral-700 px-3 py-2 text-xs text-neutral-300">
             <span className="[overflow-wrap:anywhere]">{p.notice.text}</span>

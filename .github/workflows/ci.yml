@@ -27,7 +27,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/luau-ubuntu.zip" -d "$HOME/luau"
           echo "$HOME/luau" >> "$GITHUB_PATH"
       - run: luau plugin/tests/run.luau
-      - run: for f in Format Client Config Http; do luau-analyze plugin/src/$f.luau; done
+      - run: for f in Format Client Config Http Tools Jobs; do luau-analyze plugin/src/$f.luau; done
       - name: Bundle compiles
         run: luau-compile --text plugin/dist/BrikConnector.plugin.lua > /dev/null
       - name: Bundle is up to date

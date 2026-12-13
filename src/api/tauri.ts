@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import type { Api, BridgeSnapshot } from './types'
+import type { Api, BridgeSnapshot, Step } from './types'
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
@@ -19,7 +19,7 @@ export const tauriApi: Api = {
   getSettings: () => call('get_settings'),
   dataDir: () => call('data_dir'),
   listChats: () => call('list_chats'),
-  createChat: (model, effort) => call('create_chat', { model, effort }),
+  createChat: (model, effort, studio) => call('create_chat', { model, effort, studio: studio ?? false }),
   getChat: (chatId) => call('get_chat', { chatId }),
   deleteChat: (chatId) => call('delete_chat', { chatId }),
   setChatOptions: (chatId, model, effort) => call('set_chat_options', { chatId, model, effort }),
@@ -35,14 +35,19 @@ export const tauriApi: Api = {
   bridgeResolvePairing: (id, approve) => call('bridge_resolve_pairing', { id, approve }),
   bridgeDisconnect: () => call('bridge_disconnect'),
   bridgeResolvePermission: (id, allow) => call('bridge_resolve_permission', { id, allow }),
-  async sendMessage(chatId, text, onDelta) {
-    const unlisten = await listen<{ chatId: string; delta: string }>('chat-delta', (e) => {
-      if (e.payload.chatId === chatId) onDelta(e.payload.delta)
-    })
+  async sendMessage(chatId, text, onDelta, onStep) {
+    const stops = [
+      await listen<{ chatId: string; delta: string }>('chat-delta', (e) => {
+        if (e.payload.chatId === chatId) onDelta(e.payload.delta)
+      }),
+      await listen<{ chatId: string; index: number; step: Step }>('chat-step', (e) => {
+        if (e.payload.chatId === chatId) onStep?.(e.payload.index, e.payload.step)
+      }),
+    ]
     try {
       return await call('send_message', { chatId, text })
     } finally {
-      unlisten()
+      stops.forEach((stop) => stop())
     }
   },
 }

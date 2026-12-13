@@ -114,17 +114,6 @@ describe('memory and search', () => {
   })
 })
 
-describe('Brik Studio', () => {
-  it('shows the screenshot with Coming Soon and the free-of-cost note', async () => {
-    const user = userEvent.setup()
-    render(<App api={fresh({ signedIn: true })} />)
-    await user.click(await screen.findByRole('button', { name: 'Brik Studio' }))
-    expect(screen.getByRole('img', { name: /inside Roblox Studio/ })).toBeInTheDocument()
-    expect(screen.getByText('Coming Soon')).toBeInTheDocument()
-    expect(screen.getByText("Don't worry, it would also be free of cost ; )")).toBeInTheDocument()
-  })
-})
-
 describe('settings', () => {
   it('resets the key after confirmation and returns to the key screen', async () => {
     const user = userEvent.setup()
@@ -209,9 +198,9 @@ describe('Roblox Studio connection', () => {
     const api = fresh({ signedIn: true, studio: true })
     render(<App api={api} />)
     await screen.findByRole('button', { name: /Roblox Studio/ })
-    act(() => api.bridge.askPermission('ServerScriptService.CoinService'))
+    act(() => api.bridge.askPermission('ServerScriptService/CoinService'))
     const dialog = await screen.findByRole('dialog', { name: 'Allow this change in Roblox Studio?' })
-    expect(within(dialog).getByText('ServerScriptService.CoinService')).toBeInTheDocument()
+    expect(within(dialog).getByText('ServerScriptService/CoinService')).toBeInTheDocument()
     expect(within(dialog).getByText(/open in Studio/)).toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Allow' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -227,10 +216,100 @@ describe('Roblox Studio connection', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
-  it('keeps Brik Studio as a coming-soon page', async () => {
+  it('opens Brik Studio and says Studio is not connected', async () => {
     const user = userEvent.setup()
     render(<App api={signedIn()} />)
     await user.click(await screen.findByRole('button', { name: 'Brik Studio' }))
-    expect(screen.getByText('Coming Soon')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'What should Brik change?' })).toBeInTheDocument()
+    expect(screen.getByText(/Roblox Studio isn't connected/)).toBeInTheDocument()
+    expect(screen.queryByText('Coming Soon')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'How to connect' }))
+    expect(screen.getByRole('dialog', { name: 'Roblox Studio' })).toBeInTheDocument()
+  })
+})
+
+describe('Brik Studio chat', () => {
+  const studioApp = () => fresh({ signedIn: true, studio: true })
+
+  const ask = async (user: ReturnType<typeof userEvent.setup>, text: string) => {
+    await user.click(await screen.findByRole('button', { name: 'Brik Studio' }))
+    await user.type(screen.getByRole('textbox'), text)
+    await user.keyboard('{Enter}')
+  }
+
+  const replied = () => waitFor(() => expect(screen.queryByLabelText('Brik is replying')).not.toBeInTheDocument())
+
+  it('shows the connected place', async () => {
+    const user = userEvent.setup()
+    render(<App api={studioApp()} />)
+    await user.click(await screen.findByRole('button', { name: 'Brik Studio' }))
+    expect(await screen.findByText('Connected to Coin Rush')).toBeInTheDocument()
+  })
+
+  it('shows the diff and waits for the person before a change is made', async () => {
+    const user = userEvent.setup()
+    render(<App api={studioApp()} />)
+    await ask(user, 'coins count twice, fix it')
+    const dialog = await screen.findByRole('dialog', { name: 'Allow this change in Roblox Studio?' })
+    expect(within(dialog).getByText('ServerScriptService/CoinService')).toBeInTheDocument()
+    const diff = within(dialog).getByLabelText('Proposed change')
+    expect(diff).toHaveTextContent('+ local collected = false')
+    expect(diff).toHaveTextContent('- coin.Touched:Connect')
+    // Until they answer, the step says it is waiting and no reply has been written.
+    expect(screen.getByText(/waiting for your answer/)).toBeInTheDocument()
+    expect(screen.queryByText(/Press Ctrl\+Z/)).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Allow' }))
+    await replied()
+    expect(screen.getByText(/Press Ctrl\+Z in Studio to undo it\./)).toBeInTheDocument()
+    const steps = screen.getByRole('list', { name: 'Actions in Roblox Studio' })
+    expect(within(steps).getByText('Edited')).toBeInTheDocument()
+    expect(within(steps).getByText('Read')).toBeInTheDocument()
+    expect(within(steps).getByText('Count each coin once (+3 -1 lines)')).toBeInTheDocument()
+  })
+
+  it('records a declined change and tells the person nothing changed', async () => {
+    const user = userEvent.setup()
+    render(<App api={studioApp()} />)
+    await ask(user, 'fix coins')
+    const dialog = await screen.findByRole('dialog', { name: 'Allow this change in Roblox Studio?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Deny' }))
+    await replied()
+    expect(screen.getByText(/I haven't changed anything/)).toBeInTheDocument()
+    expect(screen.getByText('Declined editing')).toBeInTheDocument()
+  })
+
+  it('explains it cannot work without Studio instead of pretending', async () => {
+    const user = userEvent.setup()
+    render(<App api={fresh({ signedIn: true })} />)
+    await ask(user, 'fix coins')
+    await replied()
+    expect(screen.getByText(/can't reach Roblox Studio/)).toBeInTheDocument()
+    expect(screen.getByText("Couldn't look at")).toBeInTheDocument()
+    expect(screen.getByText('No Roblox Studio window is connected.')).toBeInTheDocument()
+  })
+
+  it('files the conversation under recents with a Studio mark, and reopens it in Studio', async () => {
+    const user = userEvent.setup()
+    render(<App api={studioApp()} />)
+    await ask(user, 'fix coins')
+    await user.click(within(await screen.findByRole('dialog', { name: 'Allow this change in Roblox Studio?' })).getByRole('button', { name: 'Allow' }))
+    await replied()
+    await user.click(screen.getByRole('button', { name: 'New chat' }))
+    expect(screen.getByRole('heading', { name: 'What are we building?' })).toBeInTheDocument()
+    const recents = screen.getByText('fix coins', { selector: 'button' })
+    expect(within(recents).getByLabelText('Brik Studio chat')).toBeInTheDocument()
+    await user.click(recents)
+    expect(await screen.findByRole('heading', { name: 'fix coins' })).toBeInTheDocument()
+    expect(screen.getByText('Connected to Coin Rush')).toBeInTheDocument()
+  })
+
+  it('keeps a normal chat free of Studio tools', async () => {
+    const user = userEvent.setup()
+    render(<App api={studioApp()} />)
+    await user.type(await screen.findByRole('textbox'), 'hello')
+    await user.keyboard('{Enter}')
+    await screen.findByText(/preview build/)
+    expect(screen.queryByRole('list', { name: 'Actions in Roblox Studio' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Connected to Coin Rush')).not.toBeInTheDocument()
   })
 })

@@ -7,10 +7,10 @@
 mod server;
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch, Notify};
 
 pub use server::router;
 
@@ -35,6 +35,18 @@ pub enum BridgeError {
     Busy,
     #[error("That request is no longer pending.")]
     NotPending,
+    #[error("Roblox Studio didn't answer in time.")]
+    ToolTimeout,
+    #[error("Roblox Studio disconnected before it answered.")]
+    ToolDisconnected,
+    #[error("Roblox Studio reported a problem: {0}")]
+    ToolFailed(String),
+    #[error("You declined this change in Roblox Studio.")]
+    Denied,
+    #[error("Nobody answered the permission request, so nothing was changed.")]
+    PermissionTimedOut,
+    #[error("This action changes the project, so it needs a permission request.")]
+    ApprovalRequired,
     #[error("Could not listen on a local port ({FIRST_PORT} to {LAST_PORT} are all in use).")]
     NoPort,
 }
@@ -77,6 +89,9 @@ pub struct PermissionRequest {
     pub kind: String,
     pub file: Option<String>,
     pub summary: String,
+    /// Longer text for the app to show, such as a diff. Not sent to Studio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     pub requested_ms: u64,
 }
 
@@ -132,6 +147,30 @@ enum PairStatus {
     Denied,
 }
 
+/// A job for the plugin: read or change something in the open place.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Command {
+    pub id: String,
+    pub name: String,
+    pub args: serde_json::Value,
+}
+
+/// Tools that change the project. They always go through a permission request.
+pub const WRITE_TOOLS: &[&str] = &["update_script", "create_script"];
+/// Tools that only read.
+pub const READ_TOOLS: &[&str] = &["list_tree", "read_script", "search_scripts", "get_selection"];
+const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// What to show the person before a change is made.
+#[derive(Debug, Clone)]
+pub struct Approval {
+    pub kind: String,
+    pub file: String,
+    pub summary: String,
+    pub detail: Option<String>,
+}
+
 struct Pairing {
     info: PairingInfo,
     status: PairStatus,
@@ -152,11 +191,14 @@ struct State {
     permission: Option<PermissionRequest>,
     results: HashMap<String, Decision>,
     last_pair_ms: u64,
+    commands: VecDeque<Command>,
+    waiting: HashMap<String, oneshot::Sender<Result<serde_json::Value, BridgeError>>>,
 }
 
 struct Inner {
     state: Mutex<State>,
     tx: watch::Sender<u64>,
+    command_ready: Notify,
     app_version: String,
     clock: Clock,
 }
@@ -193,8 +235,10 @@ impl Bridge {
             permission: None,
             results: HashMap::new(),
             last_pair_ms: 0,
+            commands: VecDeque::new(),
+            waiting: HashMap::new(),
         };
-        Bridge { inner: Arc::new(Inner { state: Mutex::new(state), tx, app_version: app_version.to_string(), clock }) }
+        Bridge { inner: Arc::new(Inner { state: Mutex::new(state), tx, command_ready: Notify::new(), app_version: app_version.to_string(), clock }) }
     }
 
     fn now(&self) -> u64 {
@@ -343,12 +387,16 @@ impl Bridge {
                 "host": format!("127.0.0.1:{}", s.port.unwrap_or(0)),
             })
         });
+        let permission = snap.permission.map(|mut p| {
+            p.detail = None;
+            p
+        });
         serde_json::json!({
             "rev": snap.rev,
             "serverMs": snap.now_ms,
             "session": session,
             "agent": snap.agent,
-            "permission": snap.permission,
+            "permission": permission,
         })
     }
 
@@ -368,6 +416,10 @@ impl Bridge {
         }
         s.agent.state = AgentState::Idle;
         s.agent.current_file = None;
+        s.commands.clear();
+        for (_, tx) in s.waiting.drain() {
+            let _ = tx.send(Err(BridgeError::ToolDisconnected));
+        }
         self.bump(&mut s);
     }
 
@@ -421,10 +473,113 @@ impl Bridge {
         self.bump(&mut s);
     }
 
+    /// Clears the current file without counting it as edited. Used when a change was refused or failed.
+    pub fn abort_edit(&self) {
+        let mut s = self.lock();
+        s.agent.current_file = None;
+        s.agent.state = AgentState::Idle;
+        self.bump(&mut s);
+    }
+
+    // ---- tools ---------------------------------------------------------------------------------------------------
+
+    /// Sends one job to the plugin and waits for its answer.
+    async fn dispatch(&self, name: &str, args: serde_json::Value) -> Result<serde_json::Value, BridgeError> {
+        let (tx, rx) = oneshot::channel();
+        let id = short_id("job-");
+        {
+            let mut s = self.lock();
+            if s.session.is_none() {
+                return Err(BridgeError::NoSession);
+            }
+            s.waiting.insert(id.clone(), tx);
+            s.commands.push_back(Command { id: id.clone(), name: name.to_string(), args });
+        }
+        self.inner.command_ready.notify_waiters();
+        match tokio::time::timeout(TOOL_TIMEOUT, rx).await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(_)) => Err(BridgeError::ToolDisconnected),
+            Err(_) => {
+                let mut s = self.lock();
+                s.waiting.remove(&id);
+                s.commands.retain(|c| c.id != id);
+                Err(BridgeError::ToolTimeout)
+            }
+        }
+    }
+
+    /// Runs a tool in Studio. Read tools run straight away. Tools that change the project need an `Approval`:
+    /// the request is shown in the app and in Studio, and nothing is sent to the plugin unless someone allows it.
+    pub async fn run_tool(&self, name: &str, args: serde_json::Value, approval: Option<Approval>) -> Result<serde_json::Value, BridgeError> {
+        self.run_tool_within(name, args, approval, APPROVAL_TIMEOUT).await
+    }
+
+    pub async fn run_tool_within(&self, name: &str, args: serde_json::Value, approval: Option<Approval>, wait: Duration) -> Result<serde_json::Value, BridgeError> {
+        if WRITE_TOOLS.contains(&name) {
+            let a = approval.ok_or(BridgeError::ApprovalRequired)?;
+            let id = self.request_permission_with(&a.kind, Some(&a.file), &a.summary, a.detail.as_deref())?;
+            match self.wait_permission(&id, wait).await {
+                Decision::Allow => {}
+                Decision::Deny => {
+                    self.abort_edit();
+                    return Err(BridgeError::Denied);
+                }
+                Decision::TimedOut => {
+                    self.abort_edit();
+                    return Err(BridgeError::PermissionTimedOut);
+                }
+            }
+            self.begin_edit(&a.file);
+            let result = self.dispatch(name, args).await;
+            if result.is_ok() {
+                self.end_edit();
+            } else {
+                self.abort_edit();
+            }
+            result
+        } else if READ_TOOLS.contains(&name) {
+            self.dispatch(name, args).await
+        } else {
+            Err(BridgeError::ToolFailed(format!("Unknown tool: {name}")))
+        }
+    }
+
+    /// Hands the oldest waiting job to the plugin, or waits for one.
+    pub(crate) async fn next_command(&self, token: &str, wait: Duration) -> Option<Command> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let notified = self.inner.command_ready.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut s = self.lock();
+                if s.session.as_ref().is_none_or(|x| x.token != token) {
+                    return None;
+                }
+                if let Some(c) = s.commands.pop_front() {
+                    return Some(c);
+                }
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return None;
+            }
+        }
+    }
+
+    pub(crate) fn finish_command(&self, id: &str, ok: bool, value: serde_json::Value, error: Option<String>) -> bool {
+        let Some(tx) = self.lock().waiting.remove(id) else { return false };
+        let _ = tx.send(if ok { Ok(value) } else { Err(BridgeError::ToolFailed(error.unwrap_or_else(|| "Unknown error.".into()))) });
+        true
+    }
+
     // ---- permission ----------------------------------------------------------------------------------------------
 
     /// Asks for permission in both the app and Studio. Either side can answer; the first answer wins.
     pub fn request_permission(&self, kind: &str, file: Option<&str>, summary: &str) -> Result<String, BridgeError> {
+        self.request_permission_with(kind, file, summary, None)
+    }
+
+    pub fn request_permission_with(&self, kind: &str, file: Option<&str>, summary: &str, detail: Option<&str>) -> Result<String, BridgeError> {
         let mut s = self.lock();
         if s.session.is_none() {
             return Err(BridgeError::NoSession);
@@ -432,7 +587,7 @@ impl Bridge {
         if s.permission.is_some() {
             return Err(BridgeError::Busy);
         }
-        let req = PermissionRequest { id: short_id("perm-"), kind: trunc(kind), file: file.map(trunc), summary: trunc(summary), requested_ms: self.now() };
+        let req = PermissionRequest { id: short_id("perm-"), kind: trunc(kind), file: file.map(trunc), summary: trunc(summary), detail: detail.map(|d| d.chars().take(20_000).collect()), requested_ms: self.now() };
         let id = req.id.clone();
         s.permission = Some(req);
         s.agent.state = AgentState::Waiting;

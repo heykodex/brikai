@@ -311,6 +311,14 @@ function Client:ping()
 	end
 end
 
+-- The login to use for requests that are not about status. Nil unless the connection is up.
+function Client:session()
+	if self.view.phase ~= "connected" or not self.token or not self.port then
+		return nil
+	end
+	return { token = self.token, port = self.port }
+end
+
 function Client:elapsedMs()
 	local connected = self.view.connectedMs
 	if self.view.phase ~= "connected" or connected == nil then

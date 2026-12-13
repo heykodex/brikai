@@ -56,6 +56,7 @@ export default function Sidebar({ chats, activeId, view, onNew, onOpen, onDelete
               aria-current={view === 'chat' && activeId === c.id ? 'page' : undefined}
               className={`block w-full truncate rounded py-1.5 pl-2 pr-7 text-left transition-colors ${view === 'chat' && activeId === c.id ? 'bg-surface text-paper' : 'text-neutral-400 hover:text-paper'}`}
             >
+              {c.studio && <Box size={11} aria-label="Brik Studio chat" className="-mt-0.5 mr-1.5 inline text-mute" />}
               {c.title}
             </button>
             <button

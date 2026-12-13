@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { defaultApi } from './api'
 import { useBridge } from './bridge'
-import type { Api, ChatSummary, ChatView, Effort, MemoryItem, ModelInfo } from './api/types'
-import { ConnectionDialog, PairingDialog, PermissionDialog } from './components/StudioDialogs'
+import type { Api, ChatSummary, ChatView, Effort, MemoryItem, ModelInfo, Step } from './api/types'
+import { ConnectionDialog, PairingDialog, PermissionDialog, StudioBanner } from './components/StudioDialogs'
 import ContextPanel from './components/ContextPanel'
 import SettingsDialog from './components/SettingsDialog'
 import Sidebar, { type View } from './components/Sidebar'
@@ -11,7 +11,6 @@ import ChatPanel, { type Notice } from './views/ChatPanel'
 import KeySetup from './views/KeySetup'
 import MemoryView from './views/MemoryView'
 import SearchView from './views/SearchView'
-import StudioView from './views/StudioView'
 
 export default function App({ api: given }: { api?: Api }) {
   const api = useMemo(() => given ?? defaultApi(), [given])
@@ -24,6 +23,7 @@ export default function App({ api: given }: { api?: Api }) {
   const [view, setView] = useState<View>('chat')
   const [pending, setPending] = useState<string | null>(null)
   const [streaming, setStreaming] = useState<string | null>(null)
+  const [liveSteps, setLiveSteps] = useState<Step[]>([])
   const [notice, setNotice] = useState<Notice | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [studioOpen, setStudioOpen] = useState(false)
@@ -74,7 +74,7 @@ export default function App({ api: given }: { api?: Api }) {
 
   const ensureChat = async (): Promise<ChatView> => {
     if (chat) return chat
-    const made = await api.setChatOptions((await api.createChat(draft.model, draft.effort)).id, draft.model, draft.effort)
+    const made = await api.setChatOptions((await api.createChat(draft.model, draft.effort, view === 'studio')).id, draft.model, draft.effort)
     setChat(made)
     await refreshChats()
     return made
@@ -92,7 +92,8 @@ export default function App({ api: given }: { api?: Api }) {
       const c = await ensureChat()
       setPending(text)
       setStreaming('')
-      const done = await api.sendMessage(c.id, text, (d) => setStreaming((s) => (s ?? '') + d))
+      setLiveSteps([])
+      const done = await api.sendMessage(c.id, text, (d) => setStreaming((s) => (s ?? '') + d), (i, st) => setLiveSteps((all) => { const next = all.slice(); next[i] = st; return next }))
       setChat(done)
     } catch (e) {
       const m = errorText(e)
@@ -102,6 +103,7 @@ export default function App({ api: given }: { api?: Api }) {
     } finally {
       setPending(null)
       setStreaming(null)
+      setLiveSteps([])
       refreshChats().catch(() => {})
     }
   }
@@ -121,13 +123,22 @@ export default function App({ api: given }: { api?: Api }) {
 
   const openChat = async (id: string) => {
     try {
-      setChat(await api.getChat(id))
-      setView('chat')
+      const c = await api.getChat(id)
+      setChat(c)
+      setView(c.studio ? 'studio' : 'chat')
       setNotice(null)
     } catch (e) { fail(e); await refreshChats() }
   }
 
   const newChat = () => { setChat(null); setView('chat'); setNotice(null) }
+
+  // Brik Studio and plain chat each keep their own kind of conversation: switching starts a fresh one of the right kind.
+  const navigate = (v: View) => {
+    if (v === 'studio' && (view === 'studio' || !chat?.studio)) setChat(null)
+    if (v === 'chat' && chat?.studio) setChat(null)
+    setNotice(null)
+    setView(v)
+  }
 
   const deleteChat = async (id: string) => {
     await api.deleteChat(id).catch(fail)
@@ -147,8 +158,8 @@ export default function App({ api: given }: { api?: Api }) {
 
   return (
     <div className="flex h-full">
-      <Sidebar chats={chats} activeId={chat?.id ?? null} view={view} onNew={newChat} onOpen={openChat} onDelete={deleteChat} onNav={setView} onSettings={() => setSettingsOpen(true)} studio={studio} onStudioStatus={() => setStudioOpen(true)} />
-      {view === 'chat' && (
+      <Sidebar chats={chats} activeId={chat?.id ?? null} view={view} onNew={newChat} onOpen={openChat} onDelete={deleteChat} onNav={navigate} onSettings={() => setSettingsOpen(true)} studio={studio} onStudioStatus={() => setStudioOpen(true)} />
+      {(view === 'chat' || view === 'studio') && (
         <>
           <ChatPanel
             chat={chat}
@@ -166,6 +177,9 @@ export default function App({ api: given }: { api?: Api }) {
             onModel={(m) => changeOptions(m, current.effort)}
             onEffort={(e) => changeOptions(current.model, e)}
             onRemember={remember}
+            studio={view === 'studio'}
+            liveSteps={liveSteps}
+            banner={view === 'studio' ? <StudioBanner snap={studio} onDetails={() => setStudioOpen(true)} /> : undefined}
           />
           <ContextPanel files={chat?.files ?? []} memory={memory} onRemoveFile={(id) => chat && api.removeFile(chat.id, id).then(setChat).catch(fail)} onOpenMemory={() => setView('memory')} />
         </>
@@ -178,7 +192,6 @@ export default function App({ api: given }: { api?: Api }) {
           onDelete={(id) => api.deleteMemory(id).then(setMemory).catch(fail)}
         />
       )}
-      {view === 'studio' && <StudioView />}
       {studioOpen && <ConnectionDialog api={api} snap={studio} onClose={() => setStudioOpen(false)} />}
       {studio?.pairing && <PairingDialog api={api} snap={studio} />}
       {studio?.permission && <PermissionDialog api={api} snap={studio} />}

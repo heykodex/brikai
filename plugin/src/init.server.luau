@@ -5,6 +5,8 @@ local HttpService = game:GetService("HttpService")
 local Client = require("./Client")
 local Config = require("./Config")
 local Http = require("./Http")
+local Jobs = require("./Jobs")
+local Tools = require("./Tools")
 local Ui = require("./Ui")
 
 if not plugin then
@@ -31,6 +33,20 @@ local client = Client.new({
 		return { placeName = game.Name, placeId = game.PlaceId, studioVersion = if ok then studioVersion else "" }
 	end,
 })
+
+local tools = Tools.new({
+	game = game,
+	editor = game:GetService("ScriptEditorService"),
+	history = game:GetService("ChangeHistoryService"),
+	selection = game:GetService("Selection"),
+	newInstance = function(className)
+		return Instance.new(className)
+	end,
+	commit = Enum.FinishRecordingOperation.Commit,
+	cancel = Enum.FinishRecordingOperation.Cancel,
+	yield = task.wait,
+})
+local jobs = Jobs.new({ client = client, request = Http(HttpService), tools = tools })
 
 local widget = plugin:CreateDockWidgetPluginGui(
 	"BrikConnector",
@@ -64,6 +80,20 @@ task.spawn(function()
 	while not stopped do
 		local ok, wait = pcall(function()
 			return client:step()
+		end)
+		if not ok then
+			warn("[Brik Connector] " .. tostring(wait))
+			wait = Config.RetryDelaySeconds
+		end
+		task.wait(math.max(wait, 0.05))
+	end
+end)
+
+-- Job loop: the app asks for reads and approved edits, this answers them.
+task.spawn(function()
+	while not stopped do
+		local ok, wait = pcall(function()
+			return jobs:step()
 		end)
 		if not ok then
 			warn("[Brik Connector] " .. tostring(wait))
