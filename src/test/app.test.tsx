@@ -130,6 +130,36 @@ describe('settings', () => {
   })
 })
 
+describe('key storage', () => {
+  it('tells the person where the key is stored', async () => {
+    const user = userEvent.setup()
+    render(<App api={fresh({ signedIn: true })} />)
+    await user.click(await screen.findByRole('button', { name: 'Settings' }))
+    const box = await screen.findByTestId('key-storage')
+    expect(box).toHaveTextContent(/Stored in:\s*your system keychain/i)
+    expect(box).not.toHaveTextContent(/less secure/i)
+  })
+
+  it('warns plainly when the key is only in a private file', async () => {
+    const user = userEvent.setup()
+    const api = fresh({ signedIn: true })
+    api.keyStorage = async () => ({ kind: 'file', place: 'a private file in the app data folder', note: 'The system keychain is not available here.' })
+    render(<App api={api} />)
+    await user.click(await screen.findByRole('button', { name: 'Settings' }))
+    const box = await screen.findByTestId('key-storage')
+    expect(box).toHaveTextContent(/private file/i)
+    expect(box).toHaveTextContent(/less secure/i)
+    expect(box).toHaveTextContent(/keychain is not available/i)
+  })
+
+  it('mentions the secure store and the cloud on the key screen', async () => {
+    render(<App api={fresh({ signedIn: false })} />)
+    expect(await screen.findByText(/Credential Manager/)).toBeInTheDocument()
+    expect(screen.getByText(/not stored in any cloud storage/i)).toBeInTheDocument()
+    expect(screen.getByText(/reset the key/i)).toBeInTheDocument()
+  })
+})
+
 describe('markdown', () => {
   it('parses paragraphs, lists and fenced code, including an unclosed fence mid-stream', () => {
     const blocks = parseBlocks('Hello **world**\n\n- a\n- b\n\n1. one\n\n```luau\nprint(1)\n```\n\n```lua\nlocal x')

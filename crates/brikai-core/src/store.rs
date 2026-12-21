@@ -1,10 +1,12 @@
 use crate::error::{Error, Result};
 use crate::files::{self, Content};
+use crate::secrets::Secrets;
 use crate::types::*;
 use base64::Engine as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> u64 {
@@ -19,13 +21,39 @@ fn valid_id(id: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
+    /// The operating system's secure store, when there is one. Without it the key is kept in a private file.
+    secrets: Option<Arc<dyn Secrets>>,
+    /// Why the key had to go in a file instead of the secure store, if that happened.
+    fallback: Arc<Mutex<Option<String>>>,
+}
+
+/// Where the API key is kept right now.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyStorage {
+    /// `keychain`, `file` or `none`.
+    pub kind: &'static str,
+    /// A name for the place, such as "macOS Keychain" or "a private file in the data folder".
+    pub place: String,
+    /// Why the secure store wasn't used, when the key is in a file because of a problem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl Store {
+    /// Opens the folder with the key kept in a private file. Use `open_with` to use a secure store.
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
-        let root = root.into();
+        Self::open_inner(root.into(), None)
+    }
+
+    /// Opens the folder with the key kept in `secrets`, falling back to a private file if it isn't available.
+    pub fn open_with(root: impl Into<PathBuf>, secrets: Arc<dyn Secrets>) -> Result<Self> {
+        Self::open_inner(root.into(), Some(secrets))
+    }
+
+    fn open_inner(root: PathBuf, secrets: Option<Arc<dyn Secrets>>) -> Result<Self> {
         fs::create_dir_all(root.join("chats"))?;
-        Ok(Store { root })
+        Ok(Store { root, secrets, fallback: Arc::new(Mutex::new(None)) })
     }
 
     pub fn root(&self) -> &Path {
@@ -57,11 +85,7 @@ impl Store {
         self.root.join("api_key")
     }
 
-    pub fn has_key(&self) -> bool {
-        self.key_path().is_file()
-    }
-
-    pub fn load_key(&self) -> Result<Option<String>> {
+    fn file_key(&self) -> Result<Option<String>> {
         match fs::read_to_string(self.key_path()) {
             Ok(s) => Ok(Some(s.trim().to_string()).filter(|s| !s.is_empty())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -69,17 +93,8 @@ impl Store {
         }
     }
 
-    /// Stored as a file readable only by the current user (mode 0600 on macOS and Linux).
-    pub fn save_key(&self, key: &str) -> Result<()> {
-        let key = key.trim();
-        if key.is_empty() || key.len() > 512 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(Error::Invalid("That doesn't look like an API key.".into()));
-        }
-        Self::write_atomic(&self.key_path(), key.as_bytes(), true)
-    }
-
-    /// Overwrites the key file before deleting it, then removes it.
-    pub fn reset_key(&self) -> Result<()> {
+    /// Overwrites the key file before deleting it.
+    fn shred_key_file(&self) -> Result<()> {
         let path = self.key_path();
         if let Ok(meta) = fs::metadata(&path) {
             let _ = Self::write_atomic(&path, &vec![b'0'; meta.len() as usize], true);
@@ -89,6 +104,103 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
         }
+    }
+
+    fn note_fallback(&self, why: Option<String>) {
+        *self.fallback.lock().unwrap() = why;
+    }
+
+    fn unavailable(sec: &dyn Secrets, why: &str) -> String {
+        format!("{} isn't available on this computer ({why}), so the key is kept in a private file instead.", sec.name())
+    }
+
+    /// Puts the key in the secure store and checks it can be read back.
+    fn store_secret(sec: &dyn Secrets, key: &str) -> std::result::Result<(), String> {
+        sec.set(key)?;
+        match sec.get()? {
+            Some(k) if k == key => Ok(()),
+            _ => Err("it didn't keep the key".into()),
+        }
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.key_storage().kind != "none"
+    }
+
+    /// Where the key is kept, so the interface can say so honestly.
+    pub fn key_storage(&self) -> KeyStorage {
+        let file = self.key_path().is_file();
+        if let Some(sec) = &self.secrets {
+            if !file && matches!(sec.get(), Ok(Some(_))) {
+                return KeyStorage { kind: "keychain", place: sec.name(), note: None };
+            }
+        }
+        if file {
+            let note = self.fallback.lock().unwrap().clone();
+            return KeyStorage { kind: "file", place: "a private file in the app's data folder".into(), note };
+        }
+        KeyStorage { kind: "none", place: String::new(), note: None }
+    }
+
+    pub fn load_key(&self) -> Result<Option<String>> {
+        if let Some(sec) = &self.secrets {
+            match sec.get() {
+                Ok(Some(k)) => return Ok(Some(k)),
+                Ok(None) => {
+                    // A key saved by an older version sits in a file. Move it into the secure store.
+                    let Some(k) = self.file_key()? else { return Ok(None) };
+                    match Self::store_secret(sec.as_ref(), &k) {
+                        Ok(()) => {
+                            self.shred_key_file()?;
+                            self.note_fallback(None);
+                        }
+                        Err(why) => self.note_fallback(Some(Self::unavailable(sec.as_ref(), &why))),
+                    }
+                    return Ok(Some(k));
+                }
+                Err(why) => self.note_fallback(Some(Self::unavailable(sec.as_ref(), &why))),
+            }
+        }
+        self.file_key()
+    }
+
+    /// Kept in the operating system's secure store when there is one. Otherwise in a file that only the current
+    /// user can read (mode 0600 on macOS and Linux).
+    pub fn save_key(&self, key: &str) -> Result<()> {
+        let key = key.trim();
+        if key.is_empty() || key.len() > 512 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(Error::Invalid("That doesn't look like an API key.".into()));
+        }
+        if let Some(sec) = &self.secrets {
+            match Self::store_secret(sec.as_ref(), key) {
+                Ok(()) => {
+                    self.shred_key_file()?;
+                    self.note_fallback(None);
+                    return Ok(());
+                }
+                Err(why) => self.note_fallback(Some(Self::unavailable(sec.as_ref(), &why))),
+            }
+        }
+        Self::write_atomic(&self.key_path(), key.as_bytes(), true)
+    }
+
+    /// Removes the key everywhere: from the secure store and from the key file, which is overwritten first.
+    pub fn reset_key(&self) -> Result<()> {
+        let mut failed: Option<String> = None;
+        if let Some(sec) = &self.secrets {
+            if let Err(e) = sec.delete() {
+                failed = Some(e);
+            }
+        }
+        self.shred_key_file()?;
+        if let (Some(sec), Some(e)) = (&self.secrets, failed) {
+            // Only an error if the key is still there.
+            if !matches!(sec.get(), Ok(None)) {
+                return Err(Error::Invalid(format!("Couldn't remove the key from {}: {e}", sec.name())));
+            }
+        }
+        self.note_fallback(None);
+        Ok(())
     }
 
     // ---- settings ------------------------------------------------------------------------------------------------

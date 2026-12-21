@@ -4,7 +4,8 @@ export default function KeyNotice() {
     <div className="border-l-2 border-paper pl-4 text-sm leading-relaxed text-neutral-300">
       <p className="font-semibold text-paper">Your key is saved inside your computer.</p>
       <p className="mt-2">
-        Brik AI keeps your API key in a file in its own data folder on this computer. It is not stored in any cloud storage and it never goes to Brik.
+        Brik AI keeps your API key in your computer's secure store: Windows Credential Manager, the macOS Keychain or your Linux desktop's keyring.
+        If that isn't available, it uses a private file in its own data folder and tells you in Settings. It is not stored in any cloud storage and it never goes to Brik.
         It is sent only to Google, together with your messages, when you chat.
       </p>
       <p className="mt-2">

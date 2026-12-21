@@ -63,6 +63,12 @@ fn key_status(state: State<'_, AppState>) -> bool {
     state.store.has_key()
 }
 
+/// Where the key is kept on this computer, so Settings can say so honestly.
+#[tauri::command]
+fn key_storage(state: State<'_, AppState>) -> brikai_core::KeyStorage {
+    state.store.key_storage()
+}
+
 /// Checks the key with Google first, and saves it on this computer only if Google accepts it.
 #[tauri::command]
 async fn save_key(state: State<'_, AppState>, key: String) -> Result<Vec<ModelInfo>, String> {
@@ -221,12 +227,27 @@ fn stop_generation(state: State<'_, AppState>, chat_id: String) {
     }
 }
 
+/// Opens the store with the operating system's secure store for the API key.
+/// If the secure store can't be set up, the key falls back to a private file and Settings says so.
+fn open_store(dir: std::path::PathBuf) -> Result<Store, Box<dyn std::error::Error>> {
+    #[cfg(target_os = "windows")]
+    let label = "Windows Credential Manager";
+    #[cfg(target_os = "macos")]
+    let label = "the macOS Keychain";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let label = "your desktop's keyring (Secret Service)";
+    match brikai_core::secrets::Keychain::new("io.github.heykodex.brikai", "gemini-api-key", label) {
+        Ok(k) => Ok(Store::open_with(dir, std::sync::Arc::new(k))?),
+        Err(_) => Ok(Store::open(dir)?),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            let store = Store::open(dir)?;
+            let store = open_store(dir)?;
             let bridge = Bridge::new(env!("CARGO_PKG_VERSION"));
             bridge.set_agent_model(store.load_settings().model);
 
@@ -248,7 +269,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            key_status,
+            key_status, key_storage,
             save_key,
             reset_key,
             list_models,

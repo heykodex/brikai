@@ -4,7 +4,12 @@ version = "0.1.0"
 edition = "2021"
 description = "Local storage and Gemini client for the Brik AI desktop app"
 
+[features]
+# Store the key in the operating system's secure store (Windows Credential Manager, macOS Keychain, Secret Service).
+os-keychain = ["dep:keyring"]
+
 [dependencies]
+keyring = { version = "3", optional = true, default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 base64 = "0.22"
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }

@@ -13,6 +13,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export const tauriApi: Api = {
   mode: 'desktop',
   keyStatus: () => call('key_status'),
+  keyStorage: () => call('key_storage'),
   saveKey: (key) => call('save_key', { key }),
   resetKey: () => call('reset_key'),
   listModels: () => call('list_models'),

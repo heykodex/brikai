@@ -1,13 +1,15 @@
 import { X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { Api } from '../api/types'
+import type { Api, KeyStorage } from '../api/types'
 import KeyNotice from './KeyNotice'
 
 export default function SettingsDialog({ api, onClose, onReset }: { api: Api; onClose: () => void; onReset: () => Promise<void> }) {
   const [dir, setDir] = useState('')
+  const [storage, setStorage] = useState<KeyStorage | null>(null)
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
 
+  useEffect(() => { api.keyStorage().then(setStorage).catch(() => setStorage(null)) }, [api])
   useEffect(() => { api.dataDir().then(setDir).catch(() => setDir('')) }, [api])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -25,6 +27,17 @@ export default function SettingsDialog({ api, onClose, onReset }: { api: Api; on
 
         <h3 className="mt-6 text-sm font-semibold">Gemini API key</h3>
         <div className="mt-3"><KeyNotice /></div>
+        {storage && storage.kind !== 'none' && (
+          <div className="mt-4 rounded-md border border-line px-4 py-3 text-sm leading-relaxed" data-testid="key-storage">
+            <p><span className="font-semibold">Stored in:</span> {storage.place}</p>
+            {storage.kind === 'file' && (
+              <p className="mt-1 text-neutral-300">
+                This is a private file, which is less secure than your system's secure store. Anything running as you on this computer could read it.
+              </p>
+            )}
+            {storage.note && <p className="mt-1 text-mute">{storage.note}</p>}
+          </div>
+        )}
         <div className="mt-5">
           {confirm ? (
             <div className="rounded-md border border-neutral-700 p-4">

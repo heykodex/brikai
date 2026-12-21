@@ -22,12 +22,14 @@ Everything is stored in the app's data folder on your computer, for example `~/.
 
 | File | Contents |
 | --- | --- |
-| `api_key` | Your Gemini key, written with mode `0600` (readable only by your user) on macOS and Linux |
+| `api_key` | Only used if your system's secure store isn't available (mode `0600` on macOS and Linux). Normally this file does not exist. |
 | `chats/<id>.json` | One chat: messages and attached files |
 | `memory.json` | Your memory notes |
 | `settings.json` | Last model and effort |
 
-**About the key:** it is stored as a plain file. It is not encrypted and it is not in the operating system's keychain. Anyone who can read your user's files can read it. The key is read in Rust, never handed to the web view, and sent only to `generativelanguage.googleapis.com` in a request header. **Reset API key** in Settings overwrites the file and deletes it. If you see usage you don't recognise, reset the key here and delete or regenerate it in Google AI Studio.
+**About the key:** it is kept in your operating system's secure store: Windows Credential Manager, the macOS Keychain, or the Secret Service keyring on Linux (GNOME Keyring, KWallet). If that isn't available, for example on a Linux desktop with no keyring running, Brik AI falls back to a private file (`api_key`, mode `0600`) and says so in Settings. A key left in the file by an earlier version is moved into the secure store the next time the app starts, and the file is overwritten and deleted. The key is read in Rust, never handed to the web view, and sent only to `generativelanguage.googleapis.com` in a request header. **Reset API key** in Settings removes it from the secure store and overwrites and deletes any file. If you see usage you don't recognise, reset the key here and delete or regenerate it in Google AI Studio.
+
+Limits: the secure store protects the key from other users and from reading the disk offline, but code running as you can usually still ask it for the key. There is no passphrase lock yet. Tests use a mock backend, so the real Windows, macOS and Linux stores are not tested automatically.
 
 Your messages and attached files go to Google when you chat. Google's terms for the Gemini API apply to them.
 

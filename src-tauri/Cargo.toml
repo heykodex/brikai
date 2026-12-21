@@ -13,7 +13,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-brikai-core = { path = "../crates/brikai-core" }
+brikai-core = { path = "../crates/brikai-core", features = ["os-keychain"] }
 brikai-bridge = { path = "../crates/brikai-bridge" }
 futures-util = "0.3"
 base64 = "0.22"

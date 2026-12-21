@@ -13,6 +13,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p brikai-core
+      - name: Keychain wrapper (mock backend)
+        run: cargo test -p brikai-core --features os-keychain --test keychain
       - run: cargo test -p brikai-bridge
   plugin:
     name: Brik Connector plugin tests

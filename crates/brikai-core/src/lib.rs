@@ -6,11 +6,13 @@ pub mod engine;
 pub mod error;
 pub mod files;
 pub mod gemini;
+pub mod secrets;
 pub mod store;
 pub mod studio;
 pub mod types;
 
 pub use error::{Error, Result};
 pub use gemini::Gemini;
-pub use store::Store;
+pub use secrets::{MemorySecrets, Secrets};
+pub use store::{KeyStorage, Store};
 pub use types::*;

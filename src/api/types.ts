@@ -30,10 +30,14 @@ export interface BridgeSnapshot {
   pairing: BridgePairing | null; session: BridgeSession | null; agent: BridgeAgent; permission: BridgePermission | null
 }
 
+/** Where the Gemini key is kept on this computer. */
+export interface KeyStorage { kind: 'keychain' | 'file' | 'none'; place: string; note: string | null }
+
 /** Everything the interface can ask the app to do. The desktop build answers from Rust, the preview build from memory. */
 export interface Api {
   mode: 'desktop' | 'preview'
   keyStatus(): Promise<boolean>
+  keyStorage(): Promise<KeyStorage>
   saveKey(key: string): Promise<ModelInfo[]>
   resetKey(): Promise<void>
   listModels(): Promise<ModelInfo[]>

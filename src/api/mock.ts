@@ -104,6 +104,11 @@ export function createMockApi({ signedIn = false, demo = false, studio = false, 
     bridge,
     mode: 'preview',
     async keyStatus() { return key !== null },
+    async keyStorage() {
+      return key === null
+        ? { kind: 'none', place: 'Not saved', note: null }
+        : { kind: 'keychain', place: 'your system keychain (preview)', note: null }
+    },
     async saveKey(k) {
       await wait(tick)
       if (k.trim().length < 8) throw new Error('Google rejected this API key. API key not valid. Please pass a valid API key.')
