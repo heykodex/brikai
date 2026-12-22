@@ -479,3 +479,68 @@ async fn job_routes_need_a_valid_login() {
     let (code, _) = r.post("/v1/results/job-unknown", Some(&token), json!({ "ok": true })).await;
     assert_eq!(code, 404);
 }
+
+#[tokio::test]
+async fn a_second_bot_waits_its_turn_instead_of_failing() {
+    let r = rig().await;
+    let token = r.pair().await;
+    let first = {
+        let b = r.bridge.clone();
+        tokio::spawn(async move { b.run_tool("update_script", json!({}), Some(approval("A/First"))).await })
+    };
+    let mut id1 = None;
+    for _ in 0..100 {
+        if let Some(p) = r.bridge.snapshot().permission {
+            id1 = Some(p.id);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let id1 = id1.expect("the first request is shown");
+    let second = {
+        let b = r.bridge.clone();
+        tokio::spawn(async move { b.run_tool("update_script", json!({}), Some(approval("B/Second"))).await })
+    };
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let shown = r.bridge.snapshot().permission.unwrap();
+    assert_eq!(shown.file.as_deref(), Some("A/First"), "only one request is on screen, and it is still the first");
+    assert!(!second.is_finished(), "the second one is waiting, not failed");
+
+    let plugin = tokio::spawn(plugin_answers(r.base.clone(), token.clone(), json!({ "ok": true, "value": {} })));
+    r.bridge.resolve_permission(&id1, Decision::Allow);
+    first.await.unwrap().unwrap();
+    plugin.await.unwrap();
+
+    let mut id2 = None;
+    for _ in 0..100 {
+        if let Some(p) = r.bridge.snapshot().permission {
+            id2 = Some(p);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let p2 = id2.expect("the second request now appears");
+    assert_eq!(p2.file.as_deref(), Some("B/Second"));
+    r.bridge.resolve_permission(&p2.id, Decision::Deny);
+    assert_eq!(second.await.unwrap().unwrap_err(), BridgeError::Denied);
+}
+
+#[tokio::test]
+async fn a_request_that_never_gets_its_turn_times_out_cleanly() {
+    let r = rig().await;
+    r.pair().await;
+    let b = r.bridge.clone();
+    let _held = tokio::spawn(async move { b.run_tool("update_script", json!({}), Some(approval("A/Held"))).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let err = r.bridge.run_tool_within("update_script", json!({}), Some(approval("B/Late")), Duration::from_millis(300)).await.unwrap_err();
+    assert_eq!(err, BridgeError::PermissionTimedOut);
+    assert_eq!(r.bridge.snapshot().permission.unwrap().file.as_deref(), Some("A/Held"), "the first request is untouched");
+}
+
+#[tokio::test]
+async fn the_agent_card_can_name_the_bot() {
+    let r = rig().await;
+    r.pair().await;
+    r.bridge.set_agent_name("Pixel");
+    assert_eq!(r.bridge.snapshot().agent.name, "Pixel");
+}

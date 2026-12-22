@@ -13,14 +13,14 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// Everything Brik AI remembers lives in one folder on this computer. Nothing here is ever uploaded.
 #[derive(Debug, Clone)]
 pub struct Store {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     /// The operating system's secure store, when there is one. Without it the key is kept in a private file.
     secrets: Option<Arc<dyn Secrets>>,
     /// Why the key had to go in a file instead of the secure store, if that happened.
@@ -53,6 +53,13 @@ impl Store {
 
     fn open_inner(root: PathBuf, secrets: Option<Arc<dyn Secrets>>) -> Result<Self> {
         fs::create_dir_all(root.join("chats"))?;
+        // Before bots existed there was one memory for the whole app. It now belongs to Kodex.
+        let old = root.join("memory.json");
+        let kodex = root.join("memory").join(format!("{KODEX_ID}.json"));
+        if old.is_file() && !kodex.exists() {
+            fs::create_dir_all(root.join("memory"))?;
+            fs::rename(&old, &kodex)?;
+        }
         Ok(Store { root, secrets, fallback: Arc::new(Mutex::new(None)) })
     }
 
@@ -60,7 +67,7 @@ impl Store {
         &self.root
     }
 
-    fn write_atomic(path: &Path, data: &[u8], private: bool) -> Result<()> {
+    pub(crate) fn write_atomic(path: &Path, data: &[u8], private: bool) -> Result<()> {
         let tmp = path.with_extension("tmp");
         {
             let mut opts = OpenOptions::new();
@@ -227,6 +234,14 @@ impl Store {
     }
 
     pub fn create_chat_in(&self, model: &str, effort: Effort, studio: bool) -> Result<Chat> {
+        self.create_chat_for(KODEX_ID, model, effort, studio)
+    }
+
+    /// Starts a chat that belongs to `bot_id`. An unknown bot is an error, so a chat never points at nothing.
+    pub fn create_chat_for(&self, bot_id: &str, model: &str, effort: Effort, studio: bool) -> Result<Chat> {
+        if !self.list_bots().iter().any(|b| b.id == bot_id) {
+            return Err(Error::Invalid("That bot doesn't exist any more.".into()));
+        }
         let now = now_ms();
         let chat = Chat {
             id: uuid::Uuid::new_v4().to_string(),
@@ -238,6 +253,8 @@ impl Store {
             messages: vec![],
             files: vec![],
             studio,
+            bot_id: bot_id.to_string(),
+            last_usage: None,
         };
         self.save_chat(&chat)?;
         Ok(chat)
@@ -274,7 +291,7 @@ impl Store {
         Ok(chat)
     }
 
-    fn all_chats(&self) -> Vec<Chat> {
+    pub(crate) fn all_chats(&self) -> Vec<Chat> {
         let Ok(rd) = fs::read_dir(self.root.join("chats")) else { return vec![] };
         rd.filter_map(|e| e.ok())
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
@@ -286,7 +303,7 @@ impl Store {
     /// Newest first. Chats that fail to parse are skipped so one damaged file never hides the rest.
     pub fn list_chats(&self) -> Vec<ChatSummary> {
         let mut v: Vec<ChatSummary> =
-            self.all_chats().into_iter().map(|c| ChatSummary { id: c.id, title: c.title, updated: c.updated, studio: c.studio }).collect();
+            self.all_chats().into_iter().map(|c| ChatSummary { id: c.id, title: c.title, updated: c.updated, studio: c.studio, bot_id: c.bot_id }).collect();
         v.sort_by(|a, b| b.updated.cmp(&a.updated));
         v
     }
@@ -354,25 +371,42 @@ impl Store {
     }
 
     // ---- memory --------------------------------------------------------------------------------------------------
+    //
+    // Every bot has its own memory. The methods without `_for` are Kodex's, which is what the app had before bots.
 
-    fn memory_path(&self) -> PathBuf {
-        self.root.join("memory.json")
+    pub(crate) fn memory_path(&self, bot_id: &str) -> Result<PathBuf> {
+        if !valid_id(bot_id) {
+            return Err(Error::NotFound);
+        }
+        Ok(self.root.join("memory").join(format!("{bot_id}.json")))
     }
 
     pub fn list_memory(&self) -> Vec<MemoryItem> {
-        fs::read(self.memory_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        self.list_memory_for(KODEX_ID)
     }
 
-    fn save_memory(&self, items: &[MemoryItem]) -> Result<()> {
-        Self::write_atomic(&self.memory_path(), &serde_json::to_vec_pretty(items)?, false)
+    pub fn list_memory_for(&self, bot_id: &str) -> Vec<MemoryItem> {
+        self.memory_path(bot_id).ok().and_then(|p| fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn save_memory(&self, bot_id: &str, items: &[MemoryItem]) -> Result<()> {
+        fs::create_dir_all(self.root.join("memory"))?;
+        Self::write_atomic(&self.memory_path(bot_id)?, &serde_json::to_vec_pretty(items)?, false)
     }
 
     pub fn add_memory(&self, text: &str) -> Result<Vec<MemoryItem>> {
+        self.add_memory_for(KODEX_ID, text)
+    }
+
+    pub fn add_memory_for(&self, bot_id: &str, text: &str) -> Result<Vec<MemoryItem>> {
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("Write something to remember.".into()));
         }
-        let mut items = self.list_memory();
+        if !self.list_bots().iter().any(|b| b.id == bot_id) {
+            return Err(Error::Invalid("That bot doesn't exist any more.".into()));
+        }
+        let mut items = self.list_memory_for(bot_id);
         if items.iter().any(|m| m.text == text) {
             return Ok(items);
         }
@@ -380,14 +414,18 @@ impl Store {
             return Err(Error::Invalid("Memory is full. Delete something first.".into()));
         }
         items.push(MemoryItem { id: uuid::Uuid::new_v4().to_string(), text: text.chars().take(500).collect(), created: now_ms() });
-        self.save_memory(&items)?;
+        self.save_memory(bot_id, &items)?;
         Ok(items)
     }
 
     pub fn delete_memory(&self, id: &str) -> Result<Vec<MemoryItem>> {
-        let mut items = self.list_memory();
+        self.delete_memory_for(KODEX_ID, id)
+    }
+
+    pub fn delete_memory_for(&self, bot_id: &str, id: &str) -> Result<Vec<MemoryItem>> {
+        let mut items = self.list_memory_for(bot_id);
         items.retain(|m| m.id != id);
-        self.save_memory(&items)?;
+        self.save_memory(bot_id, &items)?;
         Ok(items)
     }
 }

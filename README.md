@@ -10,7 +10,10 @@ Built with Rust and [Tauri 2](https://tauri.app). The interface is React, TypeSc
 - Chat with streaming replies. Choose the model and the effort (thinking level) per chat.
 - Add text, code, image and PDF files to a chat. They are sent to the model as context.
 - Previous chats, saved locally. Search them from the sidebar.
-- Memory: notes that persist across every chat and are sent with each message. Add them in Memory, or save a message with the bookmark button.
+- Memory: notes that persist across a bot's chats and are sent with each message. Add them in Memory, or save a message with the bookmark button.
+- **Bots**: make helpers with their own name, picture, memory and speciality. Everyone starts with **Kodex**, who does everything and can't be deleted. Different bots can answer at the same time, in different chats. Bots are separate from the Brik Studio agent. See below.
+- **Token Usage**: the token counts Google reported for your requests, per day, bot and model, kept on your computer.
+- **Context Usage**: how full the model's window is for a chat, and what fills it.
 - **Brik Studio** in the sidebar: chat with an agent that can read your open Roblox Studio project and change your scripts, one approved change at a time. See below.
 - A disabled **Work** mode next to Chat, reserved for later.
 
@@ -24,7 +27,9 @@ Everything is stored in the app's data folder on your computer, for example `~/.
 | --- | --- |
 | `api_key` | Only used if your system's secure store isn't available (mode `0600` on macOS and Linux). Normally this file does not exist. |
 | `chats/<id>.json` | One chat: messages and attached files |
-| `memory.json` | Your memory notes |
+| `memory/<bot>.json` | One bot's memory notes. `memory/kodex.json` is Kodex's. A `memory.json` from an earlier version moves there on first launch. |
+| `bots.json` | The bots you made, with their names, specialities and pictures |
+| `usage.jsonl` | Token counts Google reported, one line per request |
 | `settings.json` | Last model and effort |
 
 **About the key:** it is kept in your operating system's secure store: Windows Credential Manager, the macOS Keychain, or the Secret Service keyring on Linux (GNOME Keyring, KWallet). If that isn't available, for example on a Linux desktop with no keyring running, Brik AI falls back to a private file (`api_key`, mode `0600`) and says so in Settings. A key left in the file by an earlier version is moved into the secure store the next time the app starts, and the file is overwritten and deleted. The key is read in Rust, never handed to the web view, and sent only to `generativelanguage.googleapis.com` in a request header. **Reset API key** in Settings removes it from the secure store and overwrites and deletes any file. If you see usage you don't recognise, reset the key here and delete or regenerate it in Google AI Studio.
@@ -66,6 +71,25 @@ python3 plugin/build.py --check    # fail if the bundle is out of date
 luau plugin/tests/run.luau         # plugin tests (needs the Luau command-line tools)
 cargo test -p brikai-bridge        # the app side of the connection
 ```
+
+## Bots
+
+A bot is a named helper with a picture, its own memory and a speciality. Make one in **Bots**, give it a job in your own words, and start chats with it. A bot with a speciality is told to focus on it and to say so when you ask for something else. A bot with no speciality does everything.
+
+- **Memory is separate.** What one bot remembers is never sent in another bot's chats. Deleting a bot deletes its memory. Its chats are kept and move to Kodex.
+- **Kodex** is the bot everyone has. It does everything, can't be deleted or renamed, and its picture can be changed.
+- **Bots can run at the same time.** Each chat answers on its own, so two bots can work in two chats at once, and the sidebar shows which are busy. A single chat can't answer twice at once.
+- **Studio:** a bot can be used in Brik Studio chats too. Studio asks for permission one change at a time, so when two bots want to change scripts at once their requests wait in line and are shown one after another. The Agent card in Studio shows which bot is working.
+- **Limits:** up to 20 bots, names up to 30 characters, specialities up to 1,500 characters. Pictures are shrunk to a small square and stored on your computer.
+- Bots are not separate programs. They are the same Gemini model with a different set of instructions and memory, using your own key.
+
+## Token Usage and Context Usage
+
+**Token Usage** adds up the counts Google sends back with each reply: input, output and thinking tokens. They are Google's numbers, not an estimate. They are **not a bill**, because what you pay depends on your Google plan and the model. A Brik Studio run is one record, but it sends the whole context again for every step, so it can add up to several requests' worth of input. Usage is only recorded from the version that added this screen. You can clear the history in the same screen.
+
+**Context Usage** shows, for one chat, what the next request is made of: instructions, the bot's memory, Studio tools, files and the conversation, as a share of the model's input limit. The parts are estimates at about four characters to a token, and images and PDFs are rougher still. Google's own count for the last reply is shown next to them and is exact. The window warns you when a chat is nearly full.
+
+Neither screen sends anything anywhere. The numbers are kept in the app's data folder.
 
 ## Brik Studio
 
@@ -121,6 +145,7 @@ src/                  React interface (api/ has the desktop and preview backends
 - The Tauri shell and the full desktop build are compiled in CI (Linux, Windows, macOS). They were not compiled or launched in the environment where this code was written, so expect to fix small things on first run.
 - **Brik Connector has never run in real Roblox Studio.** The bridge is tested over real HTTP and the plugin's logic is tested with a fake Roblox environment, but the interface (fonts, layout), the dock widget and the localhost permission prompt are unverified. Expect small fixes on first run.
 - **Brik Studio's tool use has never run end to end.** The pieces are tested separately against fakes (the agent loop against a mock Gemini server, the bridge over real HTTP, the plugin's tools against a fake DataModel), but never together, against real Studio, or against live Gemini function calling. In particular, how `ScriptEditorService`, undo recording and an open script editor behave in Studio, and how Gemini 3 models handle the tool turns, are unverified.
+- **Bots are tested only against fakes.** Per-bot memory, simultaneous answers, the queued Studio permission prompts and the usage counts are tested against a mock Gemini server and the fake bridge. They have not been checked against live Gemini, and token counts depend on what Google reports for each model.
 - Brik can only read and write scripts. Instances other than scripts can be listed but not changed.
 - If two objects share a name, or a name contains `/`, the agent can see them but can't open or edit them.
 - The web app kind is reserved in the protocol. Only the desktop app is implemented.

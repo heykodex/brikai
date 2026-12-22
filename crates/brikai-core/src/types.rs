@@ -2,6 +2,61 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_TITLE: &str = "New chat";
 
+/// The id of the bot every person starts with. It does everything and can't be deleted.
+pub const KODEX_ID: &str = "kodex";
+
+pub(crate) fn kodex_id() -> String {
+    KODEX_ID.to_string()
+}
+
+/// Tokens Google reported for one or more requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    /// Everything sent to the model: instructions, memory, files and the conversation.
+    #[serde(default)]
+    pub prompt: u64,
+    /// The visible answer.
+    #[serde(default)]
+    pub output: u64,
+    /// Reasoning the model did before answering. Billed as output but not shown.
+    #[serde(default)]
+    pub thoughts: u64,
+}
+
+impl Usage {
+    pub fn total(&self) -> u64 {
+        self.prompt + self.output + self.thoughts
+    }
+    pub fn is_empty(&self) -> bool {
+        self.total() == 0
+    }
+    pub fn add(&mut self, other: &Usage) {
+        self.prompt += other.prompt;
+        self.output += other.output;
+        self.thoughts += other.thoughts;
+    }
+}
+
+/// A bot is a named helper with its own memory and its own speciality. Bots are separate from the Studio agent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Bot {
+    pub id: String,
+    pub name: String,
+    /// A small picture as a `data:image/...;base64,` URL, kept on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// What this bot is for. Empty means it does everything.
+    #[serde(default)]
+    pub speciality: String,
+    #[serde(default)]
+    pub created: u64,
+    /// True for Kodex, the bot everyone has.
+    #[serde(default)]
+    pub builtin: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
@@ -83,6 +138,12 @@ pub struct Chat {
     /// A Brik Studio chat: the agent can read and edit the connected Roblox Studio project.
     #[serde(default)]
     pub studio: bool,
+    /// The bot this chat belongs to.
+    #[serde(default = "kodex_id")]
+    pub bot_id: String,
+    /// What Google reported for the most recent request in this chat. `prompt` is the size of the context at that point.
+    #[serde(default)]
+    pub last_usage: Option<Usage>,
 }
 
 /// What the interface receives: the chat without file contents.
@@ -107,6 +168,8 @@ pub struct ChatView {
     pub messages: Vec<Message>,
     pub files: Vec<FileInfo>,
     pub studio: bool,
+    pub bot_id: String,
+    pub last_usage: Option<Usage>,
 }
 
 impl From<&ContextFile> for FileInfo {
@@ -127,6 +190,8 @@ impl Chat {
             messages: self.messages.clone(),
             files: self.files.iter().map(FileInfo::from).collect(),
             studio: self.studio,
+            bot_id: self.bot_id.clone(),
+            last_usage: self.last_usage,
         }
     }
 }
@@ -139,6 +204,8 @@ pub struct ChatSummary {
     pub updated: u64,
     #[serde(default)]
     pub studio: bool,
+    #[serde(default = "kodex_id")]
+    pub bot_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -163,6 +230,9 @@ pub struct SearchHit {
 pub struct ModelInfo {
     pub id: String,
     pub name: String,
+    /// How many tokens the model accepts in one request, when Google says.
+    #[serde(default)]
+    pub input_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

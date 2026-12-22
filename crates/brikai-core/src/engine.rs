@@ -1,5 +1,6 @@
 use crate::error::{Error, Result};
-use crate::gemini::{build_request, Gemini};
+use crate::gemini::{bot_prompt, build_request_with, Gemini};
+use crate::usage::UsageRecord;
 use crate::store::{now_ms, Store};
 use crate::types::*;
 use std::sync::atomic::AtomicBool;
@@ -37,11 +38,18 @@ pub async fn send_message(
     chat.updated = now_ms();
     store.save_chat(&chat)?;
 
-    let body = build_request(&chat, &store.list_memory());
-    match gemini.stream(&key, &chat.model, &body, cancel, on_delta).await {
-        Ok(reply) if reply.is_empty() => {}
-        Ok(reply) => {
-            chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::Model, text: reply, ts: now_ms(), error: false, steps: vec![] })
+    let bot = store.get_bot(&chat.bot_id);
+    let memory = store.list_memory_for(&bot.id);
+    let body = build_request_with(&chat, &memory, &bot_prompt(&bot, &memory, false));
+    match gemini.stream_turn(&key, &chat.model, &body, cancel, on_delta).await {
+        Ok(turn) => {
+            if !turn.usage.is_empty() {
+                chat.last_usage = Some(turn.usage);
+                let _ = store.record_usage(&UsageRecord { ts: now_ms(), bot_id: bot.id.clone(), chat_id: chat.id.clone(), model: chat.model.clone(), studio: false, usage: turn.usage });
+            }
+            if !turn.text.is_empty() {
+                chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::Model, text: turn.text, ts: now_ms(), error: false, steps: vec![] })
+            }
         }
         Err(e) => {
             chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::Model, text: e.to_string(), ts: now_ms(), error: true, steps: vec![] })

@@ -1,10 +1,11 @@
 import { Trash2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import type { MemoryItem } from '../api/types'
+import type { Bot, MemoryItem } from '../api/types'
+import Avatar from '../components/Avatar'
 
-interface Props { items: MemoryItem[]; onAdd: (text: string) => Promise<void>; onDelete: (id: string) => void }
+interface Props { bot: Bot; items: MemoryItem[]; onAdd: (text: string) => Promise<void>; onDelete: (id: string) => void }
 
-export default function MemoryView({ items, onAdd, onDelete }: Props) {
+export default function MemoryView({ bot, items, onAdd, onDelete }: Props) {
   const [text, setText] = useState('')
   const [error, setError] = useState<string | null>(null)
 
@@ -23,8 +24,9 @@ export default function MemoryView({ items, onAdd, onDelete }: Props) {
     <section aria-label="Memory" className="min-w-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-2xl px-6 py-14">
         <h1 className="display text-6xl">Memory</h1>
-        <p className="mt-5 max-w-lg leading-relaxed text-mute">
-          Notes Brik keeps across every chat. They are saved on this computer and sent to Gemini with each message so it can use them. You can also save a message from any chat with the bookmark button.
+        <p className="mt-5 flex items-center gap-2 text-sm text-neutral-300"><Avatar bot={bot} size={20} /> {bot.name}'s memory</p>
+        <p className="mt-3 max-w-lg leading-relaxed text-mute">
+          Notes {bot.name} keeps across all of its chats. Other bots can't see them. They are saved on this computer and sent to Gemini with each message so it can use them. You can also save a message from any chat with the bookmark button.
         </p>
         <form onSubmit={submit} className="mt-8 flex gap-2">
           <label htmlFor="memory-text" className="sr-only">New memory</label>

@@ -8,11 +8,47 @@ export interface FileInfo { id: string; name: string; mime: string; size: number
 export interface ChatView {
   id: string; title: string; created: number; updated: number
   model: string; effort: Effort; messages: Message[]; files: FileInfo[]; studio: boolean
+  /** The bot this chat belongs to. */
+  botId: string
+  /** What Google counted for the latest request. `prompt` is how big the context was at that point. */
+  lastUsage: Usage | null
 }
-export interface ChatSummary { id: string; title: string; updated: number; studio: boolean }
+export interface ChatSummary { id: string; title: string; updated: number; studio: boolean; botId: string }
+
+/** A named helper with its own memory and speciality. Separate from the Studio agent. */
+export interface Bot {
+  id: string; name: string
+  /** A small picture as a data URL, kept on this computer. */
+  image?: string
+  /** What the bot is for. Empty means it does everything. */
+  speciality: string
+  created: number
+  /** Kodex, the bot everyone has. It can't be deleted or renamed. */
+  builtin: boolean
+}
+export interface BotInput { name: string; speciality: string; image?: string | null }
+
+/** Tokens as reported by Google. */
+export interface Usage { prompt: number; output: number; thoughts: number }
+export interface UsageTotals { requests: number; prompt: number; output: number; thoughts: number; total: number }
+export interface DayUsage extends UsageTotals { date: string }
+export interface UsageGroup extends UsageTotals { key: string; label: string }
+export interface UsageReport { days: DayUsage[]; total: UsageTotals; byModel: UsageGroup[]; byBot: UsageGroup[]; firstTs: number | null }
+
+export type ContextKind = 'instructions' | 'memory' | 'tools' | 'files' | 'conversation'
+export interface ContextPart { kind: ContextKind; label: string; tokens: number }
+export interface ContextFileUse { name: string; tokens: number; rough: boolean }
+export interface ContextReport {
+  chatId: string; title: string; botId: string; botName: string; model: string; studio: boolean
+  parts: ContextPart[]; files: ContextFileUse[]
+  /** Our estimate of the next request. */
+  estimated: number
+  lastUsage: Usage | null
+  messages: number
+}
 export interface MemoryItem { id: string; text: string; created: number }
 export interface SearchHit { chatId: string; title: string; snippet: string; updated: number }
-export interface ModelInfo { id: string; name: string }
+export interface ModelInfo { id: string; name: string; inputLimit?: number | null }
 export interface Settings { model: string | null; effort: Effort }
 export interface NewFile { name: string; mime: string; dataB64: string }
 
@@ -44,16 +80,26 @@ export interface Api {
   getSettings(): Promise<Settings>
   dataDir(): Promise<string>
   listChats(): Promise<ChatSummary[]>
-  createChat(model: string, effort: Effort, studio?: boolean): Promise<ChatView>
+  createChat(model: string, effort: Effort, studio?: boolean, botId?: string): Promise<ChatView>
   getChat(id: string): Promise<ChatView>
   deleteChat(id: string): Promise<void>
   setChatOptions(id: string, model: string, effort: Effort): Promise<ChatView>
   addFile(chatId: string, file: NewFile): Promise<ChatView>
   removeFile(chatId: string, fileId: string): Promise<ChatView>
   searchChats(query: string): Promise<SearchHit[]>
-  listMemory(): Promise<MemoryItem[]>
-  addMemory(text: string): Promise<MemoryItem[]>
-  deleteMemory(id: string): Promise<MemoryItem[]>
+  /** Memory belongs to a bot. Without a bot id it is Kodex's. */
+  listMemory(botId?: string): Promise<MemoryItem[]>
+  addMemory(text: string, botId?: string): Promise<MemoryItem[]>
+  deleteMemory(id: string, botId?: string): Promise<MemoryItem[]>
+  listBots(): Promise<Bot[]>
+  createBot(input: BotInput): Promise<Bot>
+  updateBot(id: string, input: BotInput): Promise<Bot>
+  /** Deletes the bot and its memory. Its chats move to Kodex. */
+  deleteBot(id: string): Promise<void>
+  /** Token usage for the last `days` days, as Google reported it. */
+  usageReport(days: number): Promise<UsageReport>
+  clearUsage(): Promise<void>
+  contextReport(chatId: string): Promise<ContextReport>
   /** `onStep` reports each Studio action when it starts and again when it ends, under the same index. */
   sendMessage(chatId: string, text: string, onDelta: (d: string) => void, onStep?: (index: number, step: Step) => void): Promise<ChatView>
   stopGeneration(chatId: string): Promise<void>

@@ -108,9 +108,10 @@ fn list_chats(state: State<'_, AppState>) -> Vec<ChatSummary> {
 }
 
 #[tauri::command]
-fn create_chat(state: State<'_, AppState>, model: String, effort: Effort, studio: Option<bool>) -> Result<ChatView, String> {
+fn create_chat(state: State<'_, AppState>, model: String, effort: Effort, studio: Option<bool>, bot_id: Option<String>) -> Result<ChatView, String> {
     state.bridge.set_agent_model(Some(model.clone()));
-    state.store.create_chat_in(&model, effort, studio.unwrap_or(false)).map(|c| c.view()).map_err(msg)
+    let bot = bot_id.unwrap_or_else(|| brikai_core::KODEX_ID.to_string());
+    state.store.create_chat_for(&bot, &model, effort, studio.unwrap_or(false)).map(|c| c.view()).map_err(msg)
 }
 
 #[tauri::command]
@@ -150,26 +151,84 @@ fn search_chats(state: State<'_, AppState>, query: String) -> Vec<SearchHit> {
     state.store.search(&query)
 }
 
-#[tauri::command]
-fn list_memory(state: State<'_, AppState>) -> Vec<MemoryItem> {
-    state.store.list_memory()
+fn bot_or_kodex(bot_id: Option<String>) -> String {
+    bot_id.unwrap_or_else(|| brikai_core::KODEX_ID.to_string())
 }
 
 #[tauri::command]
-fn add_memory(state: State<'_, AppState>, text: String) -> Result<Vec<MemoryItem>, String> {
-    state.store.add_memory(&text).map_err(msg)
+fn list_memory(state: State<'_, AppState>, bot_id: Option<String>) -> Vec<MemoryItem> {
+    state.store.list_memory_for(&bot_or_kodex(bot_id))
 }
 
 #[tauri::command]
-fn delete_memory(state: State<'_, AppState>, id: String) -> Result<Vec<MemoryItem>, String> {
-    state.store.delete_memory(&id).map_err(msg)
+fn add_memory(state: State<'_, AppState>, text: String, bot_id: Option<String>) -> Result<Vec<MemoryItem>, String> {
+    state.store.add_memory_for(&bot_or_kodex(bot_id), &text).map_err(msg)
+}
+
+#[tauri::command]
+fn delete_memory(state: State<'_, AppState>, id: String, bot_id: Option<String>) -> Result<Vec<MemoryItem>, String> {
+    state.store.delete_memory_for(&bot_or_kodex(bot_id), &id).map_err(msg)
+}
+
+#[tauri::command]
+fn list_bots(state: State<'_, AppState>) -> Vec<brikai_core::Bot> {
+    state.store.list_bots()
+}
+
+#[tauri::command]
+fn create_bot(state: State<'_, AppState>, name: String, speciality: String, image: Option<String>) -> Result<brikai_core::Bot, String> {
+    state.store.create_bot(&name, &speciality, image).map_err(msg)
+}
+
+#[tauri::command]
+fn update_bot(state: State<'_, AppState>, id: String, name: String, speciality: String, image: Option<String>) -> Result<brikai_core::Bot, String> {
+    state.store.update_bot(&id, &name, &speciality, image).map_err(msg)
+}
+
+/// Stops anything the bot is doing, then deletes it. Its chats move to Kodex.
+#[tauri::command]
+fn delete_bot(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    for chat in state.store.list_chats().into_iter().filter(|c| c.bot_id == id) {
+        if let Some(flag) = state.running.lock().map_err(msg)?.get(&chat.id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+    state.store.delete_bot(&id).map_err(msg)
+}
+
+#[tauri::command]
+fn usage_report(state: State<'_, AppState>, days: u32, tz_offset_min: i64) -> brikai_core::UsageReport {
+    state.store.usage_report(brikai_core::store::now_ms(), days, tz_offset_min)
+}
+
+#[tauri::command]
+fn clear_usage(state: State<'_, AppState>) -> Result<(), String> {
+    state.store.clear_usage().map_err(msg)
+}
+
+#[tauri::command]
+fn context_report(state: State<'_, AppState>, chat_id: String) -> Result<brikai_core::ContextReport, String> {
+    state.store.context_report(&chat_id).map_err(msg)
+}
+
+/// The chats that are answering right now, so the window can show which bots are busy.
+#[tauri::command]
+fn running_chats(state: State<'_, AppState>) -> Vec<String> {
+    state.running.lock().map(|r| r.keys().cloned().collect()).unwrap_or_default()
 }
 
 /// Streams the reply to the window as `chat-delta` events and returns the saved chat when it finishes.
 #[tauri::command]
 async fn send_message(app: AppHandle, state: State<'_, AppState>, chat_id: String, text: String) -> Result<ChatView, String> {
     let cancel = Arc::new(AtomicBool::new(false));
-    state.running.lock().map_err(msg)?.insert(chat_id.clone(), cancel.clone());
+    {
+        // Different chats can answer at the same time. The same chat can't answer twice.
+        let mut running = state.running.lock().map_err(msg)?;
+        if running.contains_key(&chat_id) {
+            return Err("This chat is still answering. Wait for it or press Stop.".into());
+        }
+        running.insert(chat_id.clone(), cancel.clone());
+    }
 
     let emitter = app.clone();
     let id = chat_id.clone();
@@ -177,7 +236,13 @@ async fn send_message(app: AppHandle, state: State<'_, AppState>, chat_id: Strin
         let _ = emitter.emit("chat-delta", DeltaEvent { chat_id: id.clone(), delta: d.to_string() });
     };
     state.bridge.set_agent_state(AgentState::Working);
-    let is_studio = state.store.load_chat(&chat_id).map(|c| c.studio).unwrap_or(false);
+    let loaded = state.store.load_chat(&chat_id).ok();
+    let is_studio = loaded.as_ref().map(|c| c.studio).unwrap_or(false);
+    if is_studio {
+        if let Some(c) = &loaded {
+            state.bridge.set_agent_name(&state.store.get_bot(&c.bot_id).name);
+        }
+    }
     let result = if is_studio {
         // Brik Studio chats let the model read and change the connected Studio project, one approved change at a time.
         let step_emitter = app.clone();
@@ -190,10 +255,16 @@ async fn send_message(app: AppHandle, state: State<'_, AppState>, chat_id: Strin
     } else {
         engine::send_message(&state.store, &state.gemini, &chat_id, &text, &cancel, &mut on_delta).await
     };
-    state.bridge.set_agent_state(AgentState::Idle);
-
-    if let Ok(mut running) = state.running.lock() {
-        running.remove(&chat_id);
+    // Only go idle when no other bot is still working.
+    let others_running = match state.running.lock() {
+        Ok(mut running) => {
+            running.remove(&chat_id);
+            !running.is_empty()
+        }
+        Err(_) => false,
+    };
+    if !others_running {
+        state.bridge.set_agent_state(AgentState::Idle);
     }
     result.map_err(msg)
 }
@@ -269,7 +340,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            key_status, key_storage,
+            key_status, key_storage, list_bots, create_bot, update_bot, delete_bot, usage_report, clear_usage, context_report, running_chats,
             save_key,
             reset_key,
             list_models,

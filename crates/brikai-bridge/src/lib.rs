@@ -442,6 +442,16 @@ impl Bridge {
         }
     }
 
+    /// Names the bot that is working, so Studio's Agent card says who is making the change.
+    pub fn set_agent_name(&self, name: &str) {
+        let name = trunc(name);
+        let mut s = self.lock();
+        if s.agent.name != name {
+            s.agent.name = name;
+            self.bump(&mut s);
+        }
+    }
+
     pub fn set_agent_state(&self, state: AgentState) {
         let mut s = self.lock();
         if s.agent.state != state {
@@ -517,7 +527,8 @@ impl Bridge {
     pub async fn run_tool_within(&self, name: &str, args: serde_json::Value, approval: Option<Approval>, wait: Duration) -> Result<serde_json::Value, BridgeError> {
         if WRITE_TOOLS.contains(&name) {
             let a = approval.ok_or(BridgeError::ApprovalRequired)?;
-            let id = self.request_permission_with(&a.kind, Some(&a.file), &a.summary, a.detail.as_deref())?;
+            // Bots can run at the same time, so another request may already be on screen. Wait for it to be answered.
+            let id = self.request_permission_queued(&a, wait).await?;
             match self.wait_permission(&id, wait).await {
                 Decision::Allow => {}
                 Decision::Deny => {
@@ -575,6 +586,18 @@ impl Bridge {
     // ---- permission ----------------------------------------------------------------------------------------------
 
     /// Asks for permission in both the app and Studio. Either side can answer; the first answer wins.
+    /// Like `request_permission_with`, but waits its turn when another request is already waiting for an answer.
+    async fn request_permission_queued(&self, a: &Approval, wait: Duration) -> Result<String, BridgeError> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            match self.request_permission_with(&a.kind, Some(&a.file), &a.summary, a.detail.as_deref()) {
+                Err(BridgeError::Busy) if tokio::time::Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(150)).await,
+                Err(BridgeError::Busy) => return Err(BridgeError::PermissionTimedOut),
+                other => return other,
+            }
+        }
+    }
+
     pub fn request_permission(&self, kind: &str, file: Option<&str>, summary: &str) -> Result<String, BridgeError> {
         self.request_permission_with(kind, file, summary, None)
     }

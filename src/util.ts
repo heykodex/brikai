@@ -14,3 +14,26 @@ export async function fileToBase64(file: File): Promise<string> {
 export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : typeof e === 'string' ? e : 'Something went wrong.'
 }
+
+/** 1,234 becomes "1.2K" and 1,500,000 becomes "1.5M". */
+export function formatTokens(n: number): string {
+  if (n < 1000) return String(n)
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0).replace(/\.0$/, '')}K`
+  return `${(n / 1_000_000).toFixed(n < 10_000_000 ? 1 : 0).replace(/\.0$/, '')}M`
+}
+
+/** Shrinks a picked picture to a 128 pixel square for a bot, cropping the middle. The picture never leaves this computer. */
+export async function imageToAvatar(file: File): Promise<string> {
+  if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw new Error('Use a PNG, JPEG or WebP picture.')
+  const bmp = await createImageBitmap(file).catch(() => null)
+  if (!bmp) throw new Error("That picture couldn't be read.")
+  const side = Math.min(bmp.width, bmp.height)
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 128
+  const g = canvas.getContext('2d')
+  if (!g) throw new Error("That picture couldn't be read.")
+  g.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 128, 128)
+  bmp.close?.()
+  const png = canvas.toDataURL('image/png')
+  return png.length <= 200_000 ? png : canvas.toDataURL('image/jpeg', 0.85)
+}

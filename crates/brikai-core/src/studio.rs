@@ -74,7 +74,14 @@ pub fn declarations() -> Value {
 }
 
 pub fn studio_prompt(memory: &[MemoryItem]) -> String {
-    let base = studio_system_prompt(memory);
+    studio_prompt_for(None, memory)
+}
+
+pub fn studio_prompt_for(bot: Option<&Bot>, memory: &[MemoryItem]) -> String {
+    let base = match bot {
+        Some(b) => crate::gemini::bot_prompt(b, memory, true),
+        None => studio_system_prompt(memory),
+    };
     format!(
         "{base}\n\nYou are working inside the user's open Roblox Studio project through tools. Read before you write: \
          use list_tree, search_scripts and read_script to understand the project, then make the smallest change that \
@@ -182,14 +189,18 @@ pub async fn send_studio_message(
     chat.updated = now_ms();
     store.save_chat(&chat)?;
 
-    let memory = store.list_memory();
-    let mut body = build_request_with(&chat, &memory, &studio_prompt(&memory));
+    let bot = store.get_bot(&chat.bot_id);
+    let memory = store.list_memory_for(&bot.id);
+    let mut body = build_request_with(&chat, &memory, &studio_prompt_for(Some(&bot), &memory));
     body["tools"] = declarations();
     let mut contents: Vec<Value> = body["contents"].as_array().cloned().unwrap_or_default();
 
     let mut steps: Vec<Step> = vec![];
     let mut reply = String::new();
     let mut failure: Option<String> = None;
+    // Every turn sends the whole context again, so the run's cost is the sum. The last turn shows how big the context is.
+    let mut spent = Usage::default();
+    let mut last_turn: Option<Usage> = None;
 
     'turns: for turn_no in 0..MAX_TURNS {
         if cancel.load(Ordering::Relaxed) {
@@ -203,6 +214,10 @@ pub async fn send_studio_message(
                 break;
             }
         };
+        if !turn.usage.is_empty() {
+            spent.add(&turn.usage);
+            last_turn = Some(turn.usage);
+        }
         if !turn.text.is_empty() {
             if !reply.is_empty() {
                 reply.push_str("\n\n");
@@ -253,6 +268,10 @@ pub async fn send_studio_message(
         }
     }
 
+    if !spent.is_empty() {
+        chat.last_usage = last_turn;
+        let _ = store.record_usage(&crate::usage::UsageRecord { ts: now_ms(), bot_id: bot.id.clone(), chat_id: chat.id.clone(), model: chat.model.clone(), studio: true, usage: spent });
+    }
     if let Some(msg) = failure {
         chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::Model, text: msg, ts: now_ms(), error: true, steps });
     } else if !reply.is_empty() || !steps.is_empty() {

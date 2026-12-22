@@ -2,10 +2,10 @@ import { FileCode2, Image as ImageIcon, X } from 'lucide-react'
 import type { FileInfo, MemoryItem } from '../api/types'
 import { formatSize } from '../util'
 
-interface Props { files: FileInfo[]; memory: MemoryItem[]; onRemoveFile: (id: string) => void; onOpenMemory: () => void }
+interface Props { botName: string; files: FileInfo[]; memory: MemoryItem[]; onRemoveFile: (id: string) => void; onOpenMemory: () => void }
 
 /** The right-hand panel from the landing page's desktop app: what the agent can see. */
-export default function ContextPanel({ files, memory, onRemoveFile, onOpenMemory }: Props) {
+export default function ContextPanel({ botName, files, memory, onRemoveFile, onOpenMemory }: Props) {
   return (
     <aside aria-label="Context" className="hidden w-[270px] shrink-0 flex-col border-l border-line text-xs min-[1100px]:flex">
       <div className="flex h-12 items-center border-b border-line px-4 font-semibold">Context</div>
@@ -26,7 +26,7 @@ export default function ContextPanel({ files, memory, onRemoveFile, onOpenMemory
           </ul>
         )}
 
-        <p className="mt-6 text-mute">Memory</p>
+        <p className="mt-6 text-mute">{botName}'s memory</p>
         <p className="mt-2 leading-relaxed text-neutral-300">
           {memory.length === 0 ? 'Nothing saved yet.' : `${memory.length} saved ${memory.length === 1 ? 'note is' : 'notes are'} sent with every message.`}
         </p>

@@ -79,7 +79,7 @@ impl Gemini {
                 }
                 let name = m["displayName"].as_str().unwrap_or(id).to_string();
                 if !out.iter().any(|x| x.id == id) {
-                    out.push(ModelInfo { id: id.to_string(), name });
+                    out.push(ModelInfo { id: id.to_string(), name, input_limit: m["inputTokenLimit"].as_u64() });
                 }
             }
             token = v["nextPageToken"].as_str().filter(|s| !s.is_empty()).map(String::from);
@@ -138,10 +138,12 @@ impl Gemini {
         let mut raw_parts: Vec<Value> = vec![];
         let mut calls: Vec<ToolCall> = vec![];
         let mut finish: Option<String> = None;
+        let mut usage = Usage::default();
         let mut stream = resp.bytes_stream();
         let mut handle = |payload: &str, reply: &mut String, on_delta: &mut (dyn FnMut(&str) + Send)| -> Result<()> {
             let raw_parts = &mut raw_parts;
             let calls = &mut calls;
+            let usage = &mut usage;
             let v: Value = serde_json::from_str(payload)?;
             if let Some(msg) = v["error"]["message"].as_str() {
                 return Err(Error::Api(msg.to_string()));
@@ -149,6 +151,20 @@ impl Gemini {
             if v["candidates"].as_array().is_none_or(|c| c.is_empty()) {
                 if let Some(reason) = v["promptFeedback"]["blockReason"].as_str() {
                     return Err(Error::Api(format!("Google blocked this request ({reason}). Try rephrasing it.")));
+                }
+            }
+            // Google repeats the running totals in each chunk, so the last one wins.
+            let um = &v["usageMetadata"];
+            if um.is_object() {
+                let n = |k: &str| um[k].as_u64();
+                if let Some(p) = n("promptTokenCount") {
+                    usage.prompt = p;
+                }
+                if let Some(c) = n("candidatesTokenCount") {
+                    usage.output = c;
+                }
+                if let Some(t) = n("thoughtsTokenCount") {
+                    usage.thoughts = t;
                 }
             }
             let cand = &v["candidates"][0];
@@ -179,7 +195,7 @@ impl Gemini {
 
         while let Some(chunk) = stream.next().await {
             if cancel.load(Ordering::Relaxed) {
-                return Ok(Turn { text: reply, parts: raw_parts, calls });
+                return Ok(Turn { text: reply, parts: raw_parts, calls, usage });
             }
             let bytes = chunk.map_err(net)?;
             for payload in parser.push(&bytes) {
@@ -193,7 +209,7 @@ impl Gemini {
             let why = finish.map(|f| format!(" (finish reason: {f})")).unwrap_or_default();
             return Err(Error::Api(format!("The model returned no text{why}.")));
         }
-        Ok(Turn { text: reply, parts: raw_parts, calls })
+        Ok(Turn { text: reply, parts: raw_parts, calls, usage })
     }
 }
 
@@ -210,6 +226,8 @@ pub struct Turn {
     pub text: String,
     pub parts: Vec<Value>,
     pub calls: Vec<ToolCall>,
+    /// What Google reported for this request. Empty if it sent nothing.
+    pub usage: Usage,
 }
 
 /// Reads Server-Sent Events from arbitrary byte chunks. Gemini sends one JSON object per `data:` line.
@@ -272,7 +290,16 @@ pub fn studio_system_prompt(memory: &[MemoryItem]) -> String {
     prompt(memory, true)
 }
 
+/// The prompt for a bot. Kodex gets the plain prompt. Other bots are told their name and speciality.
+pub fn bot_prompt(bot: &Bot, memory: &[MemoryItem], studio: bool) -> String {
+    prompt_for(Some(bot), memory, studio)
+}
+
 fn prompt(memory: &[MemoryItem], studio: bool) -> String {
+    prompt_for(None, memory, studio)
+}
+
+fn prompt_for(bot: Option<&Bot>, memory: &[MemoryItem], studio: bool) -> String {
     let mut s = String::from(
         "You are Brik AI, a development assistant for Roblox creators. You are strong at Luau, Roblox Studio, \
          the Roblox engine services and APIs, and game architecture. Be precise and concise, explain your \
@@ -283,6 +310,15 @@ fn prompt(memory: &[MemoryItem], studio: bool) -> String {
             " In this app you cannot edit the user's Roblox Studio project directly, so give code the user can \
              copy into Studio, and say which script it belongs in.",
         );
+    }
+    if let Some(b) = bot.filter(|b| !b.builtin) {
+        s.push_str(&format!("\n\nYou are {}, a bot the user made for their own use.", b.name));
+        if !b.speciality.trim().is_empty() {
+            s.push_str(&format!(
+                " Your speciality, in the user's words:\n{}\nFocus on this work. If a request is clearly outside it, say so in one sentence and help only as far as makes sense.",
+                b.speciality.trim()
+            ));
+        }
     }
     if !memory.is_empty() {
         s.push_str("\n\nThe user asked you to remember these things. Use them when relevant:\n");

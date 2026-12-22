@@ -266,3 +266,22 @@ fn earlier_studio_actions_are_remembered_in_the_next_request() {
     let body = build_request_with(&c, &[], "sys").to_string();
     assert!(body.contains("update_script A/B") && body.contains("update_script A/C (declined by the user)"));
 }
+
+#[tokio::test]
+async fn a_studio_run_adds_up_every_request_and_the_chat_keeps_the_last_context_size() {
+    let r = rig().await;
+    let with_usage = |mut ev: Value, p: u64, o: u64| {
+        ev["usageMetadata"] = json!({ "promptTokenCount": p, "candidatesTokenCount": o, "thoughtsTokenCount": 3 });
+        ev
+    };
+    script(&r.server, &[with_usage(call_event("get_selection", json!({}), "s1"), 1000, 10)]).await;
+    script(&r.server, &[with_usage(text_event("Nothing selected."), 1100, 20)]).await;
+
+    let tools = Fake::new("h", false);
+    let (view, _, _) = run(&r, &tools, "what is selected?").await;
+
+    assert_eq!(view.last_usage, Some(brikai_core::Usage { prompt: 1100, output: 20, thoughts: 3 }), "the last request shows how big the context got");
+    let report = r.store.usage_report(brikai_core::store::now_ms(), 1, 0);
+    assert_eq!(report.total.requests, 1, "one run is one record");
+    assert_eq!((report.total.prompt, report.total.output, report.total.thoughts), (2100, 30, 6), "but every request in it was billed");
+}
