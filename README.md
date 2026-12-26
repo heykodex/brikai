@@ -151,3 +151,22 @@ src/                  React interface (api/ has the desktop and preview backends
 - The web app kind is reserved in the protocol. Only the desktop app is implemented.
 - CI downloads the latest Luau release for the plugin tests, so a Luau update could break them until the plugin is adjusted.
 - No installers are signed or published for the time being.
+
+## Installers
+
+Pushing a tag such as `v0.2.0` (it must match `version` in `src-tauri/tauri.conf.json`) runs the **Installers** workflow, which builds and publishes a GitHub Release:
+
+| System | File | What the person sees |
+| --- | --- | --- |
+| Windows | `Brik AI_x.y.z_x64-setup.exe` | A setup wizard: Welcome, install folder, Install, Finish. It installs for the current user, so no administrator prompt. If Roblox Studio has been used on the account, it asks whether to install the Brik Connector plugin too. |
+| Windows | `.msi` | The same app as a Windows Installer package, for managed computers. It does not offer the plugin. |
+| macOS | `.dmg` | A disk image: drag Brik AI into Applications. |
+| Linux | `.deb`, `.AppImage` | A package and a portable file. |
+
+You can also run the workflow by hand from the Actions tab to get the installers as downloadable artifacts without publishing a release. The artwork is drawn by `src-tauri/installer/make_art.py`.
+
+Things to know:
+
+- **The installers are not code-signed.** Windows SmartScreen and macOS Gatekeeper will warn the first time. Signing needs a certificate that costs money, and it is not set up.
+- **Uninstalling does not remove your API keys.** They live in the system's secure store, which an uninstaller can't safely reach. Remove each key in Settings before you uninstall if you want them gone. Uninstalling does remove the Connector plugin if the installer added it.
+- A silent install (`/S`) never touches the Roblox folder.

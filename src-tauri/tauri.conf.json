@@ -11,7 +11,15 @@
   },
   "app": {
     "windows": [
-      { "label": "main", "title": "Brik AI", "width": 1280, "height": 820, "minWidth": 900, "minHeight": 600, "backgroundColor": "#000000" }
+      {
+        "label": "main",
+        "title": "Brik AI",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 900,
+        "minHeight": 600,
+        "backgroundColor": "#000000"
+      }
     ],
     "security": {
       "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
@@ -20,6 +28,57 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+    "publisher": "Briky",
+    "copyright": "Copyright \u00a9 Briky",
+    "category": "DeveloperTool",
+    "shortDescription": "Free, bring-your-own-key AI developer for Roblox Studio.",
+    "longDescription": "Brik AI chats with the AI model you choose using your own API key, which stays on your computer. Brik Studio reads and edits scripts in Roblox Studio and asks before every change.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../plugin/dist/BrikConnector.plugin.lua": "plugin/BrikConnector.plugin.lua"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp",
+        "installerHooks": "installer/hooks.nsh",
+        "languages": [
+          "English"
+        ],
+        "displayLanguageSelector": false,
+        "startMenuFolder": "Brik AI"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "dmg": {
+        "background": "installer/dmg-background.png",
+        "windowSize": {
+          "width": 660,
+          "height": 400
+        },
+        "appPosition": {
+          "x": 170,
+          "y": 250
+        },
+        "applicationFolderPosition": {
+          "x": 490,
+          "y": 250
+        }
+      }
+    },
+    "linux": {
+      "deb": {
+        "section": "devel"
+      }
+    }
   }
 }
