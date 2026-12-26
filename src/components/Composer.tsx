@@ -1,11 +1,14 @@
 import { ArrowUp, ChevronDown, FileCode2, Image as ImageIcon, Paperclip, Square, X } from 'lucide-react'
 import { useRef, useState, type KeyboardEvent } from 'react'
-import type { Effort, FileInfo, ModelInfo } from '../api/types'
+import type { Effort, FileInfo, ModelInfo, ProviderId, ProviderStatus } from '../api/types'
 
 const accept = '.lua,.luau,.txt,.md,.json,.toml,.yaml,.yml,.csv,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.rs,.cfg,.ini,.log,image/*,application/pdf'
 
 interface Props {
   files: FileInfo[]
+  /** Providers that have a key, to choose between. */
+  providers: ProviderStatus[]
+  provider: ProviderId
   models: ModelInfo[]
   model: string
   effort: Effort
@@ -14,6 +17,7 @@ interface Props {
   onStop: () => void
   onAttach: (files: File[]) => void
   onRemoveFile: (id: string) => void
+  onProvider: (p: ProviderId) => void
   onModel: (m: string) => void
   onEffort: (e: Effort) => void
 }
@@ -36,7 +40,7 @@ function Select({ label, value, onChange, children }: { label: string; value: st
   )
 }
 
-export default function Composer({ files, models, model, effort, sending, onSend, onStop, onAttach, onRemoveFile, onModel, onEffort }: Props) {
+export default function Composer({ files, providers, provider, models, model, effort, sending, onSend, onStop, onAttach, onRemoveFile, onProvider, onModel, onEffort }: Props) {
   const [text, setText] = useState('')
   const area = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
@@ -54,6 +58,7 @@ export default function Composer({ files, models, model, effort, sending, onSend
       submit()
     }
   }
+  const current = providers.find((p) => p.id === provider)
   const options = models.some((m) => m.id === model) ? models : [{ id: model, name: model }, ...models]
 
   return (
@@ -100,12 +105,19 @@ export default function Composer({ files, models, model, effort, sending, onSend
           <button type="button" onClick={() => picker.current?.click()} aria-label="Add files" title="Add files" className="grid size-7 place-items-center rounded text-neutral-300 hover:text-paper">
             <Paperclip size={14} />
           </button>
+          {providers.length > 1 && (
+            <Select label="Provider" value={provider} onChange={(v) => onProvider(v as ProviderId)}>
+              {providers.map((p) => <option key={p.id} value={p.id} className="bg-surface">{p.name}</option>)}
+            </Select>
+          )}
           <Select label="Model" value={model} onChange={onModel}>
             {options.map((m) => <option key={m.id} value={m.id} className="bg-surface">{m.name}</option>)}
           </Select>
-          <Select label="Effort" value={effort} onChange={(v) => onEffort(v as Effort)}>
-            {efforts.map((e) => <option key={e.value} value={e.value} className="bg-surface">{e.label}</option>)}
-          </Select>
+          {(current?.effort ?? true) && (
+            <Select label="Effort" value={effort} onChange={(v) => onEffort(v as Effort)}>
+              {efforts.map((e) => <option key={e.value} value={e.value} className="bg-surface">{e.label}</option>)}
+            </Select>
+          )}
         </div>
         {sending ? (
           <button type="button" onClick={onStop} aria-label="Stop" className="grid size-7 shrink-0 place-items-center rounded bg-paper text-ink hover:bg-neutral-300">

@@ -1,7 +1,7 @@
 use brikai_core::diff::{all_added, line_diff};
 use brikai_core::gemini::build_request_with;
 use brikai_core::studio::{declarations, Approval, ToolFailure, Tools};
-use brikai_core::{studio, Effort, Gemini, Message, Role, Step, StepStatus, Store};
+use brikai_core::{studio, Effort, Llm, ProviderId, Message, Role, Step, StepStatus, Store};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
@@ -103,7 +103,7 @@ async fn script(server: &MockServer, events: &[Value]) {
 struct Rig {
     _dir: tempfile::TempDir,
     store: Store,
-    gemini: Gemini,
+    gemini: Llm,
     server: MockServer,
     chat: String,
 }
@@ -113,7 +113,7 @@ async fn rig() -> Rig {
     let store = Store::open(dir.path()).unwrap();
     store.save_key("AIzaTestKey123").unwrap();
     let server = MockServer::start().await;
-    let gemini = Gemini::with_base(&server.uri());
+    let gemini = Llm::new().with_base(ProviderId::Gemini, &server.uri());
     let chat = store.create_chat_in("gemini-2.5-flash", Effort::Medium, true).unwrap().id;
     Rig { _dir: dir, store, gemini, server, chat }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { Api, ChatSummary, ContextKind, ContextReport, ModelInfo } from '../api/types'
+import type { Api, ChatSummary, ContextKind, ContextReport, ModelInfo, ProviderStatus } from '../api/types'
 import { errorText, formatTokens } from '../util'
 
 const n = (v: number) => v.toLocaleString('en-US')
@@ -13,10 +13,10 @@ const SHADE: Record<ContextKind, string> = {
   conversation: 'bg-neutral-700',
 }
 
-interface Props { api: Api; chats: ChatSummary[]; models: ModelInfo[]; initialChatId: string | null }
+interface Props { api: Api; chats: ChatSummary[]; models: ModelInfo[]; providers: ProviderStatus[]; initialChatId: string | null }
 
 /** Context Usage: how full the model's window is for one chat, and what is filling it. */
-export default function ContextView({ api, chats, models, initialChatId }: Props) {
+export default function ContextView({ api, chats, models, providers, initialChatId }: Props) {
   const [chatId, setChatId] = useState<string | null>(initialChatId && chats.some((c) => c.id === initialChatId) ? initialChatId : chats[0]?.id ?? null)
   const [report, setReport] = useState<ContextReport | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -28,6 +28,7 @@ export default function ContextView({ api, chats, models, initialChatId }: Props
     return () => { live = false }
   }, [api, chatId])
 
+  const company = providers.find((p) => p.id === report?.provider)?.company ?? 'The provider'
   const limit = report ? models.find((m) => m.id === report.model)?.inputLimit ?? null : null
   const pct = report && limit ? Math.min(100, (report.estimated / limit) * 100) : null
   const last = report?.lastUsage
@@ -62,7 +63,7 @@ export default function ContextView({ api, chats, models, initialChatId }: Props
                     {pct === null ? `~${formatTokens(report.estimated)} tokens` : pct < 0.1 ? 'Under 0.1% full' : `${pct.toFixed(pct < 10 ? 1 : 0)}% full`}
                   </p>
                   <p className="mt-2 text-sm text-mute">
-                    About {n(report.estimated)} tokens in the next request{limit ? <> of the {n(limit)} this model accepts.</> : <>. Google didn't say how many this model accepts.</>}
+                    About {n(report.estimated)} tokens in the next request{limit ? <> of the {n(limit)} this model accepts.</> : <>. {company} didn't say how many this model accepts.</>}
                   </p>
 
                   <div role="img" aria-label={`Next request: ${parts.map((p) => `${p.label} ${n(p.tokens)}`).join(', ')}`} className="mt-6 flex h-3 overflow-hidden rounded-full bg-surface">
@@ -106,15 +107,15 @@ export default function ContextView({ api, chats, models, initialChatId }: Props
                   <h2 className="text-sm font-semibold">Last request</h2>
                   {last ? (
                     <p className="mt-2 text-sm leading-relaxed text-neutral-300">
-                      Google counted {n(last.prompt)} tokens going in{lastPct !== null ? ` (${lastPct < 0.1 ? 'under 0.1' : lastPct.toFixed(lastPct < 10 ? 1 : 0)}% of the window)` : ''}, {n(last.output)} coming out and {n(last.thoughts)} of thinking. This count is exact.
+                      {company} counted {n(last.prompt)} tokens going in{lastPct !== null ? ` (${lastPct < 0.1 ? 'under 0.1' : lastPct.toFixed(lastPct < 10 ? 1 : 0)}% of the window)` : ''}, {n(last.output)} coming out and {n(last.thoughts)} of thinking. This count is exact.
                     </p>
                   ) : (
-                    <p className="mt-2 text-sm text-neutral-600">No reply in this chat yet, so there is no count from Google.</p>
+                    <p className="mt-2 text-sm text-neutral-600">No reply in this chat yet, so there is no count from {company}.</p>
                   )}
                 </div>
 
                 <p className="mt-8 max-w-lg text-xs leading-relaxed text-mute">
-                  The parts above are estimates at about four characters to a token. Images and PDFs, marked with ~, are rough because Google counts them by size. Google's own count of the last request, above, is exact.
+                  The parts above are estimates at about four characters to a token. Images and PDFs, marked with ~, are rough because the provider counts them by size. The provider's own count of the last request, above, is exact.
                 </p>
               </>
             )}

@@ -6,7 +6,9 @@
 
 use crate::diff::{all_added, line_diff};
 use crate::error::{Error, Result};
-use crate::gemini::{build_request_with, studio_system_prompt, Gemini, ToolCall};
+use crate::gemini::studio_system_prompt;
+use crate::llm::Llm;
+use crate::provider::{conversation_from_chat, ToolCall};
 use crate::store::{now_ms, Store};
 use crate::types::*;
 use futures_util::future::BoxFuture;
@@ -168,7 +170,7 @@ fn short(v: &Value) -> Value {
 /// `on_step` is told about each tool call when it starts and again when it ends, with the same `index`.
 pub async fn send_studio_message(
     store: &Store,
-    gemini: &Gemini,
+    llm: &Llm,
     tools: &dyn Tools,
     chat_id: &str,
     text: &str,
@@ -180,8 +182,9 @@ pub async fn send_studio_message(
     if text.is_empty() {
         return Err(Error::Invalid("Write a message first.".into()));
     }
-    let key = store.load_key()?.ok_or(Error::NoKey)?;
     let mut chat = store.load_chat(chat_id)?;
+    let provider = chat.provider;
+    let key = store.load_key_for(provider)?.ok_or(Error::NoKey)?;
     chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::User, text: text.to_string(), ts: now_ms(), error: false, steps: vec![] });
     if chat.title == DEFAULT_TITLE {
         chat.title = crate::engine::title_from(text);
@@ -191,9 +194,8 @@ pub async fn send_studio_message(
 
     let bot = store.get_bot(&chat.bot_id);
     let memory = store.list_memory_for(&bot.id);
-    let mut body = build_request_with(&chat, &memory, &studio_prompt_for(Some(&bot), &memory));
-    body["tools"] = declarations();
-    let mut contents: Vec<Value> = body["contents"].as_array().cloned().unwrap_or_default();
+    let mut conv = conversation_from_chat(&chat, &studio_prompt_for(Some(&bot), &memory));
+    conv.tools = Some(declarations());
 
     let mut steps: Vec<Step> = vec![];
     let mut reply = String::new();
@@ -206,8 +208,7 @@ pub async fn send_studio_message(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        body["contents"] = Value::Array(contents.clone());
-        let turn = match gemini.stream_turn(&key, &chat.model, &body, cancel, on_delta).await {
+        let turn = match llm.stream_turn(provider, &key, &chat.model, &conv, chat.effort, cancel, on_delta).await {
             Ok(t) => t,
             Err(e) => {
                 failure = Some(e.to_string());
@@ -231,10 +232,10 @@ pub async fn send_studio_message(
             failure = Some("Brik stopped after too many steps in a row. Ask again to continue.".into());
             break;
         }
-        contents.push(json!({ "role": "model", "parts": turn.parts }));
 
-        let mut responses: Vec<Value> = vec![];
-        for ToolCall { name, args } in turn.calls {
+        let mut results: Vec<(ToolCall, Value)> = vec![];
+        for call in turn.calls.clone() {
+            let ToolCall { name, args, .. } = call.clone();
             let index = steps.len();
             steps.push(Step { tool: name.clone(), target: target_of(&name, &args), status: StepStatus::Running, detail: None });
             on_step(index, &steps[index]);
@@ -260,9 +261,9 @@ pub async fn send_studio_message(
                 }
             };
             on_step(index, &steps[index]);
-            responses.push(json!({ "functionResponse": { "name": name, "response": response } }));
+            results.push((call, response));
         }
-        contents.push(json!({ "role": "user", "parts": responses }));
+        conv.push_turn(&turn, results);
         if cancel.load(Ordering::Relaxed) {
             break 'turns;
         }
@@ -270,7 +271,7 @@ pub async fn send_studio_message(
 
     if !spent.is_empty() {
         chat.last_usage = last_turn;
-        let _ = store.record_usage(&crate::usage::UsageRecord { ts: now_ms(), bot_id: bot.id.clone(), chat_id: chat.id.clone(), model: chat.model.clone(), studio: true, usage: spent });
+        let _ = store.record_usage(&crate::usage::UsageRecord { ts: now_ms(), bot_id: bot.id.clone(), chat_id: chat.id.clone(), model: chat.model.clone(), provider, studio: true, usage: spent });
     }
     if let Some(msg) = failure {
         chat.messages.push(Message { id: uuid::Uuid::new_v4().to_string(), role: Role::Model, text: msg, ts: now_ms(), error: true, steps });

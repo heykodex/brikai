@@ -37,3 +37,21 @@ export async function imageToAvatar(file: File): Promise<string> {
   const png = canvas.toDataURL('image/png')
   return png.length <= 200_000 ? png : canvas.toDataURL('image/jpeg', 0.85)
 }
+
+/** The model to start with for a provider, when the person hasn't chosen one there yet. Older ids are tried in order. */
+const PREFERRED: Record<string, (string | RegExp)[]> = {
+  gemini: ['gemini-2.5-flash'],
+  openai: ['gpt-5', 'gpt-4.1', 'gpt-4o'],
+  deepseek: ['deepseek-chat'],
+  grok: [/^grok-4$/, /^grok-4/, /^grok-3$/],
+  groq: ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'],
+}
+
+export function pickModel(provider: string, list: { id: string }[], remembered?: string | null): string | null {
+  if (remembered && list.some((m) => m.id === remembered)) return remembered
+  for (const want of PREFERRED[provider] ?? []) {
+    const hit = list.find((m) => (typeof want === 'string' ? m.id === want : want.test(m.id)))
+    if (hit) return hit.id
+  }
+  return list[0]?.id ?? null
+}

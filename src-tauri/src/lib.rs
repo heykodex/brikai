@@ -4,7 +4,7 @@
 use base64::Engine as _;
 use brikai_bridge::{AgentState, Approval as BridgeApproval, Bridge, BridgeError, Decision, Snapshot};
 use brikai_core::{
-    engine, studio, ChatSummary, ChatView, Effort, Gemini, MemoryItem, ModelInfo, SearchHit, Settings, Store,
+    engine, studio, ChatSummary, ChatView, Effort, Llm, MemoryItem, ModelInfo, ProviderId, SearchHit, Settings, Store,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -15,7 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 struct AppState {
     store: Store,
     bridge: Bridge,
-    gemini: Gemini,
+    llm: Llm,
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
@@ -58,38 +58,61 @@ fn msg<E: ToString>(e: E) -> String {
     e.to_string()
 }
 
+/// True when at least one provider has a key saved.
 #[tauri::command]
 fn key_status(state: State<'_, AppState>) -> bool {
-    state.store.has_key()
+    !state.store.providers_with_keys().is_empty()
 }
 
-/// Where the key is kept on this computer, so Settings can say so honestly.
-#[tauri::command]
-fn key_storage(state: State<'_, AppState>) -> brikai_core::KeyStorage {
-    state.store.key_storage()
+/// A provider as the window shows it: who it is, whether its key is saved, and where.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderStatus {
+    #[serde(flatten)]
+    info: brikai_core::ProviderInfo,
+    has_key: bool,
+    storage: brikai_core::KeyStorage,
 }
 
-/// Checks the key with Google first, and saves it on this computer only if Google accepts it.
 #[tauri::command]
-async fn save_key(state: State<'_, AppState>, key: String) -> Result<Vec<ModelInfo>, String> {
+fn providers(state: State<'_, AppState>) -> Vec<ProviderStatus> {
+    brikai_core::all_provider_info()
+        .into_iter()
+        .map(|info| {
+            let storage = state.store.key_storage_for(info.id);
+            ProviderStatus { has_key: storage.kind != "none", info, storage }
+        })
+        .collect()
+}
+
+/// Checks the key with the provider first, and saves it on this computer only if the provider accepts it.
+#[tauri::command]
+async fn save_key(state: State<'_, AppState>, provider: ProviderId, key: String) -> Result<Vec<ModelInfo>, String> {
     let key = key.trim().to_string();
-    let models = state.gemini.list_models(&key).await.map_err(msg)?;
-    state.store.save_key(&key).map_err(msg)?;
+    let models = state.llm.list_models(provider, &key).await.map_err(msg)?;
+    state.store.save_key_for(provider, &key).map_err(msg)?;
     Ok(models)
 }
 
+/// Removes one provider's key. Chats that are answering with it are stopped.
 #[tauri::command]
-fn reset_key(state: State<'_, AppState>) -> Result<(), String> {
-    for flag in state.running.lock().map_err(msg)?.values() {
-        flag.store(true, Ordering::Relaxed);
+fn reset_key(state: State<'_, AppState>, provider: ProviderId) -> Result<(), String> {
+    let running = state.running.lock().map_err(msg)?;
+    for chat in state.store.list_chats() {
+        if let (Some(flag), Ok(c)) = (running.get(&chat.id), state.store.load_chat(&chat.id)) {
+            if c.provider == provider {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
     }
-    state.store.reset_key().map_err(msg)
+    drop(running);
+    state.store.reset_key_for(provider).map_err(msg)
 }
 
 #[tauri::command]
-async fn list_models(state: State<'_, AppState>) -> Result<Vec<ModelInfo>, String> {
-    let key = state.store.load_key().map_err(msg)?.ok_or_else(|| msg(brikai_core::Error::NoKey))?;
-    state.gemini.list_models(&key).await.map_err(msg)
+async fn list_models(state: State<'_, AppState>, provider: ProviderId) -> Result<Vec<ModelInfo>, String> {
+    let key = state.store.load_key_for(provider).map_err(msg)?.ok_or_else(|| msg(brikai_core::Error::NoKey))?;
+    state.llm.list_models(provider, &key).await.map_err(msg)
 }
 
 #[tauri::command]
@@ -108,10 +131,12 @@ fn list_chats(state: State<'_, AppState>) -> Vec<ChatSummary> {
 }
 
 #[tauri::command]
-fn create_chat(state: State<'_, AppState>, model: String, effort: Effort, studio: Option<bool>, bot_id: Option<String>) -> Result<ChatView, String> {
+fn create_chat(state: State<'_, AppState>, provider: ProviderId, model: String, effort: Effort, studio: Option<bool>, bot_id: Option<String>) -> Result<ChatView, String> {
     state.bridge.set_agent_model(Some(model.clone()));
     let bot = bot_id.unwrap_or_else(|| brikai_core::KODEX_ID.to_string());
-    state.store.create_chat_for(&bot, &model, effort, studio.unwrap_or(false)).map(|c| c.view()).map_err(msg)
+    let chat = state.store.create_chat_with(&bot, provider, &model, effort, studio.unwrap_or(false)).map_err(msg)?;
+    // Remember the choice, so the next new chat starts with the same provider and model.
+    state.store.set_chat_provider_options(&chat.id, provider, &model, effort).map(|c| c.view()).map_err(msg)
 }
 
 #[tauri::command]
@@ -130,9 +155,9 @@ fn rename_chat(state: State<'_, AppState>, chat_id: String, title: String) -> Re
 }
 
 #[tauri::command]
-fn set_chat_options(state: State<'_, AppState>, chat_id: String, model: String, effort: Effort) -> Result<ChatView, String> {
+fn set_chat_options(state: State<'_, AppState>, chat_id: String, provider: ProviderId, model: String, effort: Effort) -> Result<ChatView, String> {
     state.bridge.set_agent_model(Some(model.clone()));
-    state.store.set_chat_options(&chat_id, &model, effort).map(|c| c.view()).map_err(msg)
+    state.store.set_chat_provider_options(&chat_id, provider, &model, effort).map(|c| c.view()).map_err(msg)
 }
 
 #[tauri::command]
@@ -251,9 +276,9 @@ async fn send_message(app: AppHandle, state: State<'_, AppState>, chat_id: Strin
             let _ = step_emitter.emit("chat-step", StepEvent { chat_id: step_chat.clone(), index, step: step.clone() });
         };
         let tools = BridgeTools(state.bridge.clone());
-        studio::send_studio_message(&state.store, &state.gemini, &tools, &chat_id, &text, &cancel, &mut on_delta, &mut on_step).await
+        studio::send_studio_message(&state.store, &state.llm, &tools, &chat_id, &text, &cancel, &mut on_delta, &mut on_step).await
     } else {
-        engine::send_message(&state.store, &state.gemini, &chat_id, &text, &cancel, &mut on_delta).await
+        engine::send_message(&state.store, &state.llm, &chat_id, &text, &cancel, &mut on_delta).await
     };
     // Only go idle when no other bot is still working.
     let others_running = match state.running.lock() {
@@ -298,7 +323,7 @@ fn stop_generation(state: State<'_, AppState>, chat_id: String) {
     }
 }
 
-/// Opens the store with the operating system's secure store for the API key.
+/// Opens the store with the operating system's secure store for each provider's API key.
 /// If the secure store can't be set up, the key falls back to a private file and Settings says so.
 fn open_store(dir: std::path::PathBuf) -> Result<Store, Box<dyn std::error::Error>> {
     #[cfg(target_os = "windows")]
@@ -307,10 +332,15 @@ fn open_store(dir: std::path::PathBuf) -> Result<Store, Box<dyn std::error::Erro
     let label = "the macOS Keychain";
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let label = "your desktop's keyring (Secret Service)";
-    match brikai_core::secrets::Keychain::new("io.github.heykodex.brikai", "gemini-api-key", label) {
-        Ok(k) => Ok(Store::open_with(dir, std::sync::Arc::new(k))?),
-        Err(_) => Ok(Store::open(dir)?),
+    let mut store = Store::open(dir)?;
+    for provider in brikai_core::ALL_PROVIDERS {
+        // Gemini keeps the entry name earlier versions used, so an existing key is found.
+        let account = format!("{}-api-key", provider.as_str());
+        if let Ok(k) = brikai_core::secrets::Keychain::new("io.github.heykodex.brikai", &account, label) {
+            store = store.with_secrets(provider, std::sync::Arc::new(k));
+        }
     }
+    Ok(store)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -336,11 +366,11 @@ pub fn run() {
                 }
             });
 
-            app.manage(AppState { store, bridge, gemini: Gemini::new(), running: Mutex::new(HashMap::new()) });
+            app.manage(AppState { store, bridge, llm: Llm::new(), running: Mutex::new(HashMap::new()) });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            key_status, key_storage, list_bots, create_bot, update_bot, delete_bot, usage_report, clear_usage, context_report, running_chats,
+            key_status, providers, list_bots, create_bot, update_bot, delete_bot, usage_report, clear_usage, context_report, running_chats,
             save_key,
             reset_key,
             list_models,

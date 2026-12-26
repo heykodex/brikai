@@ -1,5 +1,5 @@
 use brikai_core::gemini::{bot_prompt, build_request_with};
-use brikai_core::{engine, Effort, Error, Gemini, Store, Usage, UsageRecord, KODEX_ID};
+use brikai_core::{engine, Effort, Error, Llm, ProviderId, Store, Usage, UsageRecord, KODEX_ID};
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
 use tempfile::tempdir;
@@ -168,7 +168,7 @@ async fn a_bot_chat_uses_that_bots_memory_and_speciality_and_nobody_elses() {
     s.add_memory_for(&b.id, "Pixel's secret").unwrap();
     s.add_memory("Kodex's secret").unwrap();
     let chat = s.create_chat_for(&b.id, "gemini-2.5-flash", Effort::Low, false).unwrap();
-    engine::send_message(&s, &Gemini::with_base(&server.uri()), &chat.id, "hi", &AtomicBool::new(false), &mut |_| {}).await.unwrap();
+    engine::send_message(&s, &Llm::new().with_base(ProviderId::Gemini, &server.uri()), &chat.id, "hi", &AtomicBool::new(false), &mut |_| {}).await.unwrap();
 
     let sent: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
     let system = sent["systemInstruction"]["parts"][0]["text"].as_str().unwrap();
@@ -184,7 +184,7 @@ async fn google_token_counts_are_kept_on_the_chat_and_in_the_ledger() {
     let (_d, s) = store();
     s.save_key("k").unwrap();
     let chat = s.create_chat("gemini-2.5-flash", Effort::Low).unwrap();
-    let view = engine::send_message(&s, &Gemini::with_base(&server.uri()), &chat.id, "hi", &AtomicBool::new(false), &mut |_| {}).await.unwrap();
+    let view = engine::send_message(&s, &Llm::new().with_base(ProviderId::Gemini, &server.uri()), &chat.id, "hi", &AtomicBool::new(false), &mut |_| {}).await.unwrap();
 
     assert_eq!(view.last_usage, Some(Usage { prompt: 1200, output: 30, thoughts: 400 }));
     let r = s.usage_report(brikai_core::store::now_ms(), 7, 0);
@@ -200,12 +200,12 @@ async fn a_failed_request_costs_nothing_in_the_ledger() {
     let (_d, s) = store();
     s.save_key("k").unwrap();
     let chat = s.create_chat("gemini-2.5-flash", Effort::Low).unwrap();
-    engine::send_message(&s, &Gemini::with_base(&server.uri()), &chat.id, "hi", &AtomicBool::new(false), &mut |_| {}).await.unwrap();
+    engine::send_message(&s, &Llm::new().with_base(ProviderId::Gemini, &server.uri()), &chat.id, "hi", &AtomicBool::new(false), &mut |_| {}).await.unwrap();
     assert_eq!(s.usage_report(brikai_core::store::now_ms(), 7, 0).total.requests, 0);
 }
 
 fn rec(ts: u64, bot: &str, model: &str, p: u64, o: u64) -> UsageRecord {
-    UsageRecord { ts, bot_id: bot.into(), chat_id: "c".into(), model: model.into(), studio: false, usage: Usage { prompt: p, output: o, thoughts: 0 } }
+    UsageRecord { ts, bot_id: bot.into(), chat_id: "c".into(), model: model.into(), provider: Default::default(), studio: false, usage: Usage { prompt: p, output: o, thoughts: 0 } }
 }
 
 const DAY: u64 = 86_400_000;

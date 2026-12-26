@@ -1,5 +1,19 @@
 export type Effort = 'low' | 'medium' | 'high'
 
+export type ProviderId = 'gemini' | 'anthropic' | 'openai' | 'deepseek' | 'grok' | 'groq'
+/** An AI company Brik AI can use, and whether a key for it is saved on this computer. */
+export interface ProviderStatus {
+  id: ProviderId; name: string; company: string
+  /** Where the person creates a key. */
+  keyUrl: string; keyHint: string
+  /** Can its models read images and PDFs? */
+  images: boolean; pdf: boolean
+  /** Does the Effort setting do anything for its models? */
+  effort: boolean
+  hasKey: boolean
+  storage: KeyStorage
+}
+
 export type StepStatus = 'running' | 'done' | 'denied' | 'failed'
 /** One thing Brik did in Roblox Studio while answering, such as reading or editing a script. */
 export interface Step { tool: string; target: string; status: StepStatus; detail?: string }
@@ -7,10 +21,10 @@ export interface Message { id: string; role: 'user' | 'model'; text: string; ts:
 export interface FileInfo { id: string; name: string; mime: string; size: number }
 export interface ChatView {
   id: string; title: string; created: number; updated: number
-  model: string; effort: Effort; messages: Message[]; files: FileInfo[]; studio: boolean
+  provider: ProviderId; model: string; effort: Effort; messages: Message[]; files: FileInfo[]; studio: boolean
   /** The bot this chat belongs to. */
   botId: string
-  /** What Google counted for the latest request. `prompt` is how big the context was at that point. */
+  /** What the provider counted for the latest request. `prompt` is how big the context was at that point. */
   lastUsage: Usage | null
 }
 export interface ChatSummary { id: string; title: string; updated: number; studio: boolean; botId: string }
@@ -28,7 +42,7 @@ export interface Bot {
 }
 export interface BotInput { name: string; speciality: string; image?: string | null }
 
-/** Tokens as reported by Google. */
+/** Tokens as reported by the provider. */
 export interface Usage { prompt: number; output: number; thoughts: number }
 export interface UsageTotals { requests: number; prompt: number; output: number; thoughts: number; total: number }
 export interface DayUsage extends UsageTotals { date: string }
@@ -39,7 +53,7 @@ export type ContextKind = 'instructions' | 'memory' | 'tools' | 'files' | 'conve
 export interface ContextPart { kind: ContextKind; label: string; tokens: number }
 export interface ContextFileUse { name: string; tokens: number; rough: boolean }
 export interface ContextReport {
-  chatId: string; title: string; botId: string; botName: string; model: string; studio: boolean
+  chatId: string; title: string; botId: string; botName: string; provider: ProviderId; model: string; studio: boolean
   parts: ContextPart[]; files: ContextFileUse[]
   /** Our estimate of the next request. */
   estimated: number
@@ -49,7 +63,7 @@ export interface ContextReport {
 export interface MemoryItem { id: string; text: string; created: number }
 export interface SearchHit { chatId: string; title: string; snippet: string; updated: number }
 export interface ModelInfo { id: string; name: string; inputLimit?: number | null }
-export interface Settings { model: string | null; effort: Effort }
+export interface Settings { provider: ProviderId; model: string | null; effort: Effort }
 export interface NewFile { name: string; mime: string; dataB64: string }
 
 export interface StudioInfo { placeName: string; placeId: number; studioVersion: string }
@@ -66,24 +80,27 @@ export interface BridgeSnapshot {
   pairing: BridgePairing | null; session: BridgeSession | null; agent: BridgeAgent; permission: BridgePermission | null
 }
 
-/** Where the Gemini key is kept on this computer. */
+/** Where a provider's key is kept on this computer. */
 export interface KeyStorage { kind: 'keychain' | 'file' | 'none'; place: string; note: string | null }
 
 /** Everything the interface can ask the app to do. The desktop build answers from Rust, the preview build from memory. */
 export interface Api {
   mode: 'desktop' | 'preview'
+  /** True when at least one provider has a key saved. */
   keyStatus(): Promise<boolean>
-  keyStorage(): Promise<KeyStorage>
-  saveKey(key: string): Promise<ModelInfo[]>
-  resetKey(): Promise<void>
-  listModels(): Promise<ModelInfo[]>
+  /** Every provider, with whether its key is saved and where. */
+  providers(): Promise<ProviderStatus[]>
+  /** Checks the key with the provider first, and saves it on this computer only if the provider accepts it. */
+  saveKey(provider: ProviderId, key: string): Promise<ModelInfo[]>
+  resetKey(provider: ProviderId): Promise<void>
+  listModels(provider: ProviderId): Promise<ModelInfo[]>
   getSettings(): Promise<Settings>
   dataDir(): Promise<string>
   listChats(): Promise<ChatSummary[]>
-  createChat(model: string, effort: Effort, studio?: boolean, botId?: string): Promise<ChatView>
+  createChat(provider: ProviderId, model: string, effort: Effort, studio?: boolean, botId?: string): Promise<ChatView>
   getChat(id: string): Promise<ChatView>
   deleteChat(id: string): Promise<void>
-  setChatOptions(id: string, model: string, effort: Effort): Promise<ChatView>
+  setChatOptions(id: string, provider: ProviderId, model: string, effort: Effort): Promise<ChatView>
   addFile(chatId: string, file: NewFile): Promise<ChatView>
   removeFile(chatId: string, fileId: string): Promise<ChatView>
   searchChats(query: string): Promise<SearchHit[]>
@@ -96,7 +113,7 @@ export interface Api {
   updateBot(id: string, input: BotInput): Promise<Bot>
   /** Deletes the bot and its memory. Its chats move to Kodex. */
   deleteBot(id: string): Promise<void>
-  /** Token usage for the last `days` days, as Google reported it. */
+  /** Token usage for the last `days` days, as the providers reported it. */
   usageReport(days: number): Promise<UsageReport>
   clearUsage(): Promise<void>
   contextReport(chatId: string): Promise<ContextReport>

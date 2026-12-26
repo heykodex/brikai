@@ -1,5 +1,5 @@
-//! Token usage: what Google reported for each request, kept on this computer and added up on request.
-//! Nothing here is sent anywhere. The numbers are Google's own counts, not an estimate and not a price.
+//! Token usage: what the provider reported for each request, kept on this computer and added up on request.
+//! Nothing here is sent anywhere. The numbers are the provider's own counts, not an estimate and not a price.
 
 use crate::error::Result;
 use crate::store::Store;
@@ -17,6 +17,8 @@ pub struct UsageRecord {
     pub bot_id: String,
     pub chat_id: String,
     pub model: String,
+    #[serde(default)]
+    pub provider: crate::provider::ProviderId,
     #[serde(default)]
     pub studio: bool,
     pub usage: Usage,

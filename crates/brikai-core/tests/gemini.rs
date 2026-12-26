@@ -1,5 +1,5 @@
 use brikai_core::gemini::{build_request, thinking_config, SseParser};
-use brikai_core::{engine, Chat, Effort, Error, Gemini, MemoryItem, Role, Store};
+use brikai_core::{engine, Chat, Effort, Error, Gemini, Llm, MemoryItem, ProviderId, Role, Store};
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
 use tempfile::tempdir;
@@ -179,7 +179,7 @@ async fn send_message_saves_both_sides_titles_the_chat_and_uses_memory() {
     let chat = store.create_chat("gemini-2.5-flash", Effort::Low).unwrap();
 
     let mut deltas = String::new();
-    let view = engine::send_message(&store, &Gemini::with_base(&server.uri()), &chat.id, "Why does my coin count twice?", &AtomicBool::new(false), &mut |d| deltas.push_str(d))
+    let view = engine::send_message(&store, &Llm::new().with_base(ProviderId::Gemini, &server.uri()), &chat.id, "Why does my coin count twice?", &AtomicBool::new(false), &mut |d| deltas.push_str(d))
         .await
         .unwrap();
 
@@ -207,7 +207,7 @@ async fn a_failed_request_is_kept_in_the_chat_as_an_error() {
     store.save_key("KEY123").unwrap();
     let chat = store.create_chat("gemini-2.5-flash", Effort::Low).unwrap();
 
-    let view = engine::send_message(&store, &Gemini::with_base(&server.uri()), &chat.id, "hi", &AtomicBool::new(false), &mut |_| {}).await.unwrap();
+    let view = engine::send_message(&store, &Llm::new().with_base(ProviderId::Gemini, &server.uri()), &chat.id, "hi", &AtomicBool::new(false), &mut |_| {}).await.unwrap();
     let last = view.messages.last().unwrap();
     assert!(last.error && last.text.contains("API key expired"));
     assert_eq!(view.messages.len(), 2, "the user's message is never lost");
@@ -218,7 +218,7 @@ async fn sending_without_a_key_or_text_is_refused() {
     let d = tempdir().unwrap();
     let store = Store::open(d.path()).unwrap();
     let chat = store.create_chat("m", Effort::Low).unwrap();
-    let g = Gemini::default();
+    let g = Llm::default();
     let flag = AtomicBool::new(false);
     assert!(matches!(engine::send_message(&store, &g, &chat.id, "hi", &flag, &mut |_| {}).await, Err(Error::NoKey)));
     store.save_key("k").unwrap();

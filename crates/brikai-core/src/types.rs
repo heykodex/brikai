@@ -1,3 +1,4 @@
+use crate::provider::ProviderId;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_TITLE: &str = "New chat";
@@ -9,7 +10,7 @@ pub(crate) fn kodex_id() -> String {
     KODEX_ID.to_string()
 }
 
-/// Tokens Google reported for one or more requests.
+/// Tokens a provider reported for one or more requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
@@ -141,7 +142,10 @@ pub struct Chat {
     /// The bot this chat belongs to.
     #[serde(default = "kodex_id")]
     pub bot_id: String,
-    /// What Google reported for the most recent request in this chat. `prompt` is the size of the context at that point.
+    /// Who answers this chat. Chats made before providers existed were all Gemini.
+    #[serde(default)]
+    pub provider: ProviderId,
+    /// What the provider reported for the most recent request in this chat. `prompt` is the size of the context at that point.
     #[serde(default)]
     pub last_usage: Option<Usage>,
 }
@@ -169,6 +173,7 @@ pub struct ChatView {
     pub files: Vec<FileInfo>,
     pub studio: bool,
     pub bot_id: String,
+    pub provider: ProviderId,
     pub last_usage: Option<Usage>,
 }
 
@@ -191,6 +196,7 @@ impl Chat {
             files: self.files.iter().map(FileInfo::from).collect(),
             studio: self.studio,
             bot_id: self.bot_id.clone(),
+            provider: self.provider,
             last_usage: self.last_usage,
         }
     }
@@ -230,7 +236,7 @@ pub struct SearchHit {
 pub struct ModelInfo {
     pub id: String,
     pub name: String,
-    /// How many tokens the model accepts in one request, when Google says.
+    /// How many tokens the model accepts in one request, when the provider says.
     #[serde(default)]
     pub input_limit: Option<u64>,
 }
@@ -238,6 +244,9 @@ pub struct ModelInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    /// The provider chosen last. New chats start with it.
+    #[serde(default)]
+    pub provider: ProviderId,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]

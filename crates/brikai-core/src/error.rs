@@ -4,7 +4,7 @@ use thiserror::Error;
 pub enum Error {
     #[error("No API key is saved on this computer.")]
     NoKey,
-    #[error("Google rejected this API key. {0}")]
+    #[error("{0}")]
     InvalidKey(String),
     #[error("{0}")]
     Api(String),

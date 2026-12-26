@@ -40,7 +40,7 @@ function Breakdown({ title, rows, empty }: { title: string; rows: UsageGroup[]; 
   )
 }
 
-/** Token Usage: what Google counted for the requests Brik sent with the person's own key. */
+/** Token Usage: what the providers counted for the requests Brik sent with the person's own key. */
 export default function UsageView({ api }: { api: Api }) {
   const [days, setDays] = useState<(typeof RANGES)[number]>(7)
   const [report, setReport] = useState<UsageReport | null>(null)
@@ -66,7 +66,7 @@ export default function UsageView({ api }: { api: Api }) {
       <div className="mx-auto w-full max-w-3xl px-6 py-14">
         <h1 className="display text-6xl">Token Usage</h1>
         <p className="mt-5 max-w-lg leading-relaxed text-mute">
-          Tokens are the units Gemini counts. These are the numbers Google reported for your requests, kept on this computer. They are not a bill, because what you pay depends on your Google plan and model.
+          Tokens are the units AI models count. These are the numbers your providers reported for your requests, kept on this computer. They are not a bill, because what you pay depends on your plan with each company and on the model.
         </p>
 
         <div role="group" aria-label="Time range" className="mt-8 inline-flex rounded-md border border-line p-0.5 text-xs">
@@ -83,7 +83,7 @@ export default function UsageView({ api }: { api: Api }) {
         {report && t && (t.requests === 0 ? (
           <div className="mt-10 border-t border-line pt-8">
             <p className="text-sm text-neutral-300">No usage in the last {days} days.</p>
-            <p className="mt-2 max-w-md text-sm leading-relaxed text-mute">Send a message in any chat and Google's token counts for it will show up here.</p>
+            <p className="mt-2 max-w-md text-sm leading-relaxed text-mute">Send a message in any chat and the token counts for it will show up here.</p>
           </div>
         ) : (
           <>
@@ -91,7 +91,7 @@ export default function UsageView({ api }: { api: Api }) {
               <Stat label="All tokens" value={formatTokens(t.total)} note={`${n(t.total)} in ${t.requests === 1 ? '1 request' : `${n(t.requests)} requests`}`} />
               <Stat label="Input" value={formatTokens(t.prompt)} note="Everything sent: instructions, memory, files and the chat so far." />
               <Stat label="Output" value={formatTokens(t.output)} note="The answers you read." />
-              <Stat label="Thinking" value={formatTokens(t.thoughts)} note="Reasoning before answering. Google counts it as output." />
+              <Stat label="Thinking" value={formatTokens(t.thoughts)} note="Reasoning before answering. It counts as output." />
             </div>
 
             <h2 className="mt-12 text-sm font-semibold">Per day</h2>

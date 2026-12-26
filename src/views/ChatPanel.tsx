@@ -1,6 +1,6 @@
 import { BookmarkPlus, X } from 'lucide-react'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import type { Bot, ChatView, Effort, ModelInfo, Step } from '../api/types'
+import type { Bot, ChatView, Effort, ModelInfo, ProviderId, ProviderStatus, Step } from '../api/types'
 import Avatar from '../components/Avatar'
 import Composer from '../components/Composer'
 import Markdown from '../components/Markdown'
@@ -14,6 +14,8 @@ interface Props {
   bot?: Bot
   pending: string | null
   streaming: string | null
+  providers: ProviderStatus[]
+  provider: ProviderId
   models: ModelInfo[]
   model: string
   effort: Effort
@@ -23,6 +25,7 @@ interface Props {
   onStop: () => void
   onAttach: (files: File[]) => void
   onRemoveFile: (id: string) => void
+  onProvider: (p: ProviderId) => void
   onModel: (m: string) => void
   onEffort: (e: Effort) => void
   onRemember: (text: string) => void
@@ -131,6 +134,8 @@ export default function ChatPanel(p: Props) {
         )}
         <Composer
           files={p.chat?.files ?? []}
+          providers={p.providers}
+          provider={p.provider}
           models={p.models}
           model={p.model}
           effort={p.effort}
@@ -139,6 +144,7 @@ export default function ChatPanel(p: Props) {
           onStop={p.onStop}
           onAttach={p.onAttach}
           onRemoveFile={p.onRemoveFile}
+          onProvider={p.onProvider}
           onModel={p.onModel}
           onEffort={p.onEffort}
         />

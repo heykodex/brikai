@@ -26,7 +26,7 @@ export default function MemoryView({ bot, items, onAdd, onDelete }: Props) {
         <h1 className="display text-6xl">Memory</h1>
         <p className="mt-5 flex items-center gap-2 text-sm text-neutral-300"><Avatar bot={bot} size={20} /> {bot.name}'s memory</p>
         <p className="mt-3 max-w-lg leading-relaxed text-mute">
-          Notes {bot.name} keeps across all of its chats. Other bots can't see them. They are saved on this computer and sent to Gemini with each message so it can use them. You can also save a message from any chat with the bookmark button.
+          Notes {bot.name} keeps across all of its chats. Other bots can't see them. They are saved on this computer and sent to the AI model with each message so it can use them. You can also save a message from any chat with the bookmark button.
         </p>
         <form onSubmit={submit} className="mt-8 flex gap-2">
           <label htmlFor="memory-text" className="sr-only">New memory</label>

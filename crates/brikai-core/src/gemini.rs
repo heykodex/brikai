@@ -1,4 +1,6 @@
 use crate::error::{Error, Result};
+use crate::provider::{conversation_from_chat, Conversation, Part};
+pub use crate::provider::{ToolCall, Turn};
 use crate::types::*;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -32,8 +34,8 @@ fn api_error(status: u16, body: &str) -> Error {
         .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
         .unwrap_or_else(|| body.chars().take(200).collect());
     match status {
-        400 if message.to_lowercase().contains("api key") => Error::InvalidKey(message),
-        401 | 403 => Error::InvalidKey(message),
+        400 if message.to_lowercase().contains("api key") => Error::InvalidKey(format!("Google rejected this API key. {message}")),
+        401 | 403 => Error::InvalidKey(format!("Google rejected this API key. {message}")),
         429 => Error::Api(format!("Google says you've hit a rate limit or quota. {message}")),
         _ => Error::Api(format!("Gemini returned an error ({status}). {message}")),
     }
@@ -174,7 +176,7 @@ impl Gemini {
             let mut piece = String::new();
             for part in cand["content"]["parts"].as_array().into_iter().flatten() {
                 if let Some(fc) = part.get("functionCall") {
-                    calls.push(ToolCall { name: fc["name"].as_str().unwrap_or_default().to_string(), args: fc["args"].clone() });
+                    calls.push(ToolCall { id: format!("call_{}", calls.len()), name: fc["name"].as_str().unwrap_or_default().to_string(), args: fc["args"].clone() });
                     raw_parts.push(part.clone());
                     continue;
                 }
@@ -211,23 +213,6 @@ impl Gemini {
         }
         Ok(Turn { text: reply, parts: raw_parts, calls, usage })
     }
-}
-
-/// A request from the model to run one of the tools it was given.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToolCall {
-    pub name: String,
-    pub args: Value,
-}
-
-/// One answer from the model: its text, the tools it wants to run, and its raw parts for the next request.
-#[derive(Debug, Clone)]
-pub struct Turn {
-    pub text: String,
-    pub parts: Vec<Value>,
-    pub calls: Vec<ToolCall>,
-    /// What Google reported for this request. Empty if it sent nothing.
-    pub usage: Usage,
 }
 
 /// Reads Server-Sent Events from arbitrary byte chunks. Gemini sends one JSON object per `data:` line.
@@ -331,63 +316,51 @@ fn prompt_for(bot: Option<&Bot>, memory: &[MemoryItem], studio: bool) -> String 
     s
 }
 
-fn file_parts(files: &[ContextFile]) -> Vec<Value> {
-    files
-        .iter()
-        .filter_map(|f| match (&f.text, &f.data_b64) {
-            (Some(t), _) => Some(json!({ "text": format!("[Attached file: {}]\n{}", f.name, t) })),
-            (None, Some(d)) => Some(json!({ "inlineData": { "mimeType": f.mime, "data": d } })),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Builds the request body: system prompt with memory, attached files, then the conversation so far.
 pub fn build_request(chat: &Chat, memory: &[MemoryItem]) -> Value {
     build_request_with(chat, memory, &system_prompt(memory))
 }
 
-/// A short note of what the agent did in Studio earlier, so it still knows after a restart.
-fn steps_note(steps: &[Step]) -> Option<String> {
-    let done: Vec<String> = steps
-        .iter()
-        .filter(|s| s.status != StepStatus::Running)
-        .map(|s| match s.status {
-            StepStatus::Done => format!("{} {}", s.tool, s.target),
-            StepStatus::Denied => format!("{} {} (declined by the user)", s.tool, s.target),
-            _ => format!("{} {} (failed)", s.tool, s.target),
-        })
-        .collect();
-    if done.is_empty() { None } else { Some(format!("[Earlier in this chat you used these tools in Roblox Studio: {}]", done.join("; "))) }
-}
-
 pub fn build_request_with(chat: &Chat, memory: &[MemoryItem], system: &str) -> Value {
     let _ = memory;
+    encode(&conversation_from_chat(chat, system), &chat.model, chat.effort)
+}
+
+/// Turns a conversation into a Gemini request body.
+pub fn encode(conv: &Conversation, model: &str, effort: Effort) -> Value {
     let mut contents: Vec<Value> = vec![];
-    let mut first_user = true;
-    for m in chat.messages.iter().filter(|m| !m.error && (!m.text.trim().is_empty() || !m.steps.is_empty())) {
-        let mut parts: Vec<Value> = vec![];
-        if m.role == Role::User && first_user {
-            parts.extend(file_parts(&chat.files));
-            first_user = false;
-        }
-        if let Some(note) = steps_note(&m.steps) {
-            parts.push(json!({ "text": note }));
-        }
-        if !m.text.trim().is_empty() {
-            parts.push(json!({ "text": m.text }));
-        }
+    for m in &conv.messages {
+        let parts: Vec<Value> = if m.role == Role::Model && !m.raw.is_empty() {
+            m.raw.clone()
+        } else {
+            m.parts
+                .iter()
+                .filter_map(|p| match p {
+                    Part::Text(t) => Some(json!({ "text": t })),
+                    Part::File { name, mime, text, data_b64 } => match (text, data_b64) {
+                        (Some(t), _) => Some(json!({ "text": format!("[Attached file: {}]\n{}", name, t) })),
+                        (None, Some(d)) => Some(json!({ "inlineData": { "mimeType": mime, "data": d } })),
+                        _ => None,
+                    },
+                    Part::Call(c) => Some(json!({ "functionCall": { "name": c.name, "args": c.args } })),
+                    Part::Result { name, value, .. } => Some(json!({ "functionResponse": { "name": name, "response": value } })),
+                })
+                .collect()
+        };
         if parts.is_empty() {
             continue;
         }
         contents.push(json!({ "role": if m.role == Role::User { "user" } else { "model" }, "parts": parts }));
     }
     let mut body = json!({
-        "systemInstruction": { "parts": [{ "text": system }] },
+        "systemInstruction": { "parts": [{ "text": conv.system }] },
         "contents": contents,
     });
-    if let Some(t) = thinking_config(&chat.model, chat.effort) {
+    if let Some(t) = thinking_config(model, effort) {
         body["generationConfig"] = json!({ "thinkingConfig": t });
+    }
+    if let Some(tools) = &conv.tools {
+        body["tools"] = tools.clone();
     }
     body
 }

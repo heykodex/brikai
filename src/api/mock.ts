@@ -1,10 +1,31 @@
 import { createMockBridge, type MockBridge } from './mockBridge'
-import type { Api, Bot, ChatView, ContextPart, DayUsage, Effort, MemoryItem, ModelInfo, Step, Usage, UsageGroup, UsageTotals } from './types'
+import type { Api, Bot, ChatView, ContextPart, DayUsage, Effort, MemoryItem, ModelInfo, ProviderId, ProviderStatus, Step, Usage, UsageGroup, UsageTotals } from './types'
 
 const models: ModelInfo[] = [
   { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', inputLimit: 1_048_576 },
   { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', inputLimit: 1_048_576 },
   { id: 'gemini-2.5-flash-lite', name: 'Gemini 2.5 Flash-Lite', inputLimit: 1_048_576 },
+]
+
+const modelsFor: Record<ProviderId, ModelInfo[]> = {
+  gemini: models,
+  anthropic: [
+    { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', inputLimit: 200_000 },
+    { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', inputLimit: 200_000 },
+  ],
+  openai: [{ id: 'gpt-4o', name: 'gpt-4o' }, { id: 'gpt-4o-mini', name: 'gpt-4o-mini' }, { id: 'o3-mini', name: 'o3-mini' }],
+  deepseek: [{ id: 'deepseek-chat', name: 'deepseek-chat' }, { id: 'deepseek-reasoner', name: 'deepseek-reasoner' }],
+  grok: [{ id: 'grok-4', name: 'grok-4' }, { id: 'grok-3-mini', name: 'grok-3-mini' }],
+  groq: [{ id: 'llama-3.3-70b-versatile', name: 'llama-3.3-70b-versatile', inputLimit: 131_072 }, { id: 'openai/gpt-oss-120b', name: 'openai/gpt-oss-120b', inputLimit: 131_072 }],
+}
+
+const providerList: Omit<ProviderStatus, 'hasKey' | 'storage'>[] = [
+  { id: 'gemini', name: 'Google Gemini', company: 'Google', keyUrl: 'https://aistudio.google.com/apikey', keyHint: 'AIza…', images: true, pdf: true, effort: true },
+  { id: 'anthropic', name: 'Anthropic Claude', company: 'Anthropic', keyUrl: 'https://console.anthropic.com/settings/keys', keyHint: 'sk-ant-…', images: true, pdf: true, effort: false },
+  { id: 'openai', name: 'OpenAI', company: 'OpenAI', keyUrl: 'https://platform.openai.com/api-keys', keyHint: 'sk-…', images: true, pdf: true, effort: true },
+  { id: 'deepseek', name: 'DeepSeek', company: 'DeepSeek', keyUrl: 'https://platform.deepseek.com/api_keys', keyHint: 'sk-…', images: false, pdf: false, effort: false },
+  { id: 'grok', name: 'xAI Grok', company: 'xAI', keyUrl: 'https://console.x.ai', keyHint: 'xai-…', images: true, pdf: false, effort: true },
+  { id: 'groq', name: 'Groq', company: 'Groq', keyUrl: 'https://console.groq.com/keys', keyHint: 'gsk_…', images: true, pdf: false, effort: true },
 ]
 
 const KODEX = 'kodex'
@@ -17,8 +38,8 @@ const uid = () => `id-${++n}-${Math.random().toString(36).slice(2, 8)}`
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 export interface MockOptions {
-  /** Start with a key already saved. */
-  signedIn?: boolean
+  /** Start with a key already saved: true for Gemini, or a list of providers. */
+  signedIn?: boolean | ProviderId[]
   /** Start with the sample "Coin Rush" conversation. */
   demo?: boolean
   /** Start with Roblox Studio already connected. */
@@ -29,15 +50,15 @@ export interface MockOptions {
 
 /**
  * Stand-in backend for the browser preview and for tests. It behaves like the desktop app
- * (validates a key, stores chats, memory and files) but keeps everything in memory and never talks to Google.
+ * (validates a key, stores chats, memory and files) but keeps everything in memory and never talks to an AI company.
  */
 export type MockApi = Api & { bridge: MockBridge }
 
 export function createMockApi({ signedIn = false, demo = false, studio = false, tick = 25 }: MockOptions = {}): MockApi {
   const bridge = createMockBridge()
   if (studio) bridge.connect()
-  let key: string | null = signedIn ? 'AIzaPreviewKey' : null
-  let settings: { model: string | null; effort: Effort } = { model: null, effort: 'medium' }
+  const keys = new Map<ProviderId, string>((signedIn === true ? ['gemini' as ProviderId] : signedIn || []).map((p) => [p, 'PreviewKey123']))
+  let settings: { provider: ProviderId; model: string | null; effort: Effort } = { provider: 'gemini', model: null, effort: 'medium' }
   const chats = new Map<string, ChatView>()
   const aborted = new Set<string>()
   const memories = new Map<string, MemoryItem[]>([[KODEX, []]])
@@ -52,7 +73,7 @@ export function createMockApi({ signedIn = false, demo = false, studio = false, 
   if (demo) {
     const t = Date.now()
     const c: ChatView = {
-      id: 'demo', title: 'Fix coin counting', created: t, updated: t, model: 'gemini-2.5-flash', effort: 'medium', studio: false, botId: KODEX, lastUsage: { prompt: 3180, output: 212, thoughts: 640 },
+      id: 'demo', title: 'Fix coin counting', created: t, updated: t, provider: 'gemini', model: 'gemini-2.5-flash', effort: 'medium', studio: false, botId: KODEX, lastUsage: { prompt: 3180, output: 212, thoughts: 640 },
       files: [{ id: 'f1', name: 'CoinService.server.luau', mime: 'text/plain', size: 612 }, { id: 'f2', name: 'Leaderstats.server.luau', mime: 'text/plain', size: 418 }],
       messages: [
         { id: 'm1', role: 'user', ts: t, error: false, text: 'Coins are counting two or three times per pickup. Fix it.' },
@@ -123,33 +144,37 @@ export function createMockApi({ signedIn = false, demo = false, studio = false, 
   return {
     bridge,
     mode: 'preview',
-    async keyStatus() { return key !== null },
-    async keyStorage() {
-      return key === null
-        ? { kind: 'none', place: 'Not saved', note: null }
-        : { kind: 'keychain', place: 'your system keychain (preview)', note: null }
+    async keyStatus() { return keys.size > 0 },
+    async providers() {
+      return providerList.map((p) => ({
+        ...p,
+        hasKey: keys.has(p.id),
+        storage: keys.has(p.id) ? { kind: 'keychain' as const, place: 'your system keychain (preview)', note: null } : { kind: 'none' as const, place: 'Not saved', note: null },
+      }))
     },
-    async saveKey(k) {
+    async saveKey(provider, k) {
       await wait(tick)
-      if (k.trim().length < 8) throw new Error('Google rejected this API key. API key not valid. Please pass a valid API key.')
-      key = k.trim()
-      return models
+      const who = providerList.find((p) => p.id === provider)!.company
+      if (k.trim().length < 8) throw new Error(`${who} rejected this API key. API key not valid. Please pass a valid API key.`)
+      keys.set(provider, k.trim())
+      return modelsFor[provider]
     },
-    async resetKey() { key = null },
-    async listModels() { if (!key) throw new Error('No API key is saved on this computer.'); return models },
+    async resetKey(provider) { keys.delete(provider) },
+    async listModels(provider) { if (!keys.has(provider)) throw new Error('No API key is saved on this computer.'); return modelsFor[provider] },
     async getSettings() { return settings },
     async dataDir() { return '~/.local/share/io.github.heykodex.brikai' },
     async listChats() { return [...chats.values()].sort((a, b) => b.updated - a.updated).map(({ id, title, updated, studio, botId }) => ({ id, title, updated, studio, botId })) },
-    async createChat(model, effort, studio = false, botId = KODEX) {
+    async createChat(provider, model, effort, studio = false, botId = KODEX) {
       if (!bots.some((b) => b.id === botId)) throw new Error("That bot doesn't exist any more.")
       const t = Date.now()
-      const c: ChatView = { id: uid(), title: 'New chat', created: t, updated: t, model, effort, messages: [], files: [], studio, botId, lastUsage: null }
+      const c: ChatView = { id: uid(), title: 'New chat', created: t, updated: t, provider, model, effort, messages: [], files: [], studio, botId, lastUsage: null }
       chats.set(c.id, c)
+      settings = { provider, model, effort }
       return structuredClone(c)
     },
     async getChat(id) { return structuredClone(need(id)) },
     async deleteChat(id) { chats.delete(id) },
-    async setChatOptions(id, model, effort) { const c = need(id); c.model = model; c.effort = effort; settings = { model, effort }; return structuredClone(c) },
+    async setChatOptions(id, provider, model, effort) { const c = need(id); c.provider = provider; c.model = model; c.effort = effort; settings = { provider, model, effort }; return structuredClone(c) },
     async addFile(id, f) {
       const c = need(id)
       if (/\.(exe|dll|zip)$/i.test(f.name)) throw new Error(`${f.name} can't be added. Brik AI accepts text and code files, images and PDFs.`)
@@ -247,7 +272,7 @@ export function createMockApi({ signedIn = false, demo = false, studio = false, 
       const files = c.files.map((f) => ({ name: f.name, tokens: f.mime.startsWith('image/') ? 1000 : Math.ceil(f.size / 4), rough: f.mime.startsWith('image/') || f.mime === 'application/pdf' }))
       parts.push({ kind: 'files', label: 'Files', tokens: files.reduce((n, f) => n + f.tokens, 0) })
       parts.push({ kind: 'conversation', label: 'Conversation', tokens: c.messages.filter((m) => !m.error).reduce((n, m) => n + tokensOf(m.text), 0) })
-      return { chatId: c.id, title: c.title, botId: bot.id, botName: bot.name, model: c.model, studio: c.studio, parts, files, estimated: parts.reduce((n, p) => n + p.tokens, 0), lastUsage: c.lastUsage, messages: c.messages.filter((m) => !m.error).length }
+      return { chatId: c.id, title: c.title, botId: bot.id, botName: bot.name, provider: c.provider, model: c.model, studio: c.studio, parts, files, estimated: parts.reduce((n, p) => n + p.tokens, 0), lastUsage: c.lastUsage, messages: c.messages.filter((m) => !m.error).length }
     },
     async stopGeneration(id) { aborted.add(id) },
     async bridgeSnapshot() { return bridge.snapshot() },
@@ -257,7 +282,7 @@ export function createMockApi({ signedIn = false, demo = false, studio = false, 
     async bridgeResolvePermission(id, allow) { return bridge.resolvePermission(id, allow) },
     async sendMessage(id, text, onDelta, onStep) {
       const c = need(id)
-      if (!key) throw new Error('No API key is saved on this computer.')
+      if (!keys.has(c.provider)) throw new Error('No API key is saved on this computer.')
       if (c.title === 'New chat') c.title = text.split('\n')[0].slice(0, 48)
       c.messages.push({ id: uid(), role: 'user', text, ts: Date.now(), error: false })
       aborted.delete(id)

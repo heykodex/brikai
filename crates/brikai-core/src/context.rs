@@ -1,5 +1,5 @@
 //! Context usage: what a chat sends to the model each time, so the person can see how full it is.
-//! The parts are estimates (about four characters to a token). Google's own count for the last request is exact
+//! The parts are estimates (about four characters to a token). The provider's own count for the last request is exact
 //! and is carried on the chat as `last_usage`.
 
 use crate::error::Result;
@@ -13,7 +13,7 @@ fn tokens_of(text: &str) -> u64 {
     (text.chars().count() as u64).div_ceil(4)
 }
 
-/// Images and PDFs are counted by Google in tiles and pages, which we can't see. These are rough.
+/// Images and PDFs are counted by the provider in tiles and pages, which we can't see. These are rough.
 const IMAGE_TOKENS: u64 = 1_000;
 const PDF_TOKENS_PER_60KB: u64 = 258;
 
@@ -50,13 +50,14 @@ pub struct ContextReport {
     pub title: String,
     pub bot_id: String,
     pub bot_name: String,
+    pub provider: crate::provider::ProviderId,
     pub model: String,
     pub studio: bool,
     pub parts: Vec<ContextPart>,
     pub files: Vec<ContextFileUse>,
     /// The estimated size of the next request.
     pub estimated: u64,
-    /// What Google counted for the most recent request in this chat, if there has been one.
+    /// What the provider counted for the most recent request in this chat, if there has been one.
     pub last_usage: Option<Usage>,
     pub messages: u64,
 }
@@ -99,6 +100,7 @@ impl Store {
             title: chat.title,
             bot_id: bot.id,
             bot_name: bot.name,
+            provider: chat.provider,
             model: chat.model,
             studio: chat.studio,
             parts,
